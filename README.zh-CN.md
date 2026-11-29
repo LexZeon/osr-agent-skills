@@ -5,6 +5,8 @@
 
 这是一组用于具身智能研究的 Agent 技能。Agent 根据你说的话和聊天氛围选动作，让机械设备“跳舞”。Codex 和其他能运行本地命令的 Agent 可以直接控制它，OpenCode 也有现成的斜杠命令。接上 USB 真机，可以控制上下运动。打开六轴模拟器，还能看它怎样安排平移、倾斜和扭转。
 
+> **仅限成人。本项目旨在面向成人。未成年人禁止参与
+
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
 <p align="center">在 Codex 里说「加载 <code>osr-motion-lab</code>，打开模拟器」。在 OpenCode 里直接输入 <code>/osr-motion-lab</code>。</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
