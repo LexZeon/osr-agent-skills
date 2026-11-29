@@ -1,0 +1,616 @@
+"""Local preview host for a single OpenCode conversation."""
+
+import argparse
+from collections import deque
+from contextlib import contextmanager
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+import webbrowser
+
+from measurement import Measurement, coordinate
+from motion import AXES, MODULES, Cycle, Engine, validate_segment
+
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+FRAME_S = 0.025
+MAX_SEGMENTS = 32
+MAX_COMMAND_BYTES = 512 * 1024
+HOST_VERSION = 6
+
+
+def demo_segments():
+    """Six-axis examples go through the same validator and frame loop as AI."""
+    stroke = dict(low=0.30, high=0.70, up_hz=0.55, down_hz=0.40,
+                  accel=0.32, decel=0.32)
+    move = dict(x=0.48, y=0.28, hz=0.27, dir=1)
+    tilt = dict(x=0.42, y=0.55, hz=0.27, dir=-1, link="move_reverse")
+    twist = dict(amp=0.36, hz=0.27, dir=-1, link="move_reverse")
+    one = dict(duration_s=8, l0=stroke, move=move, tilt=tilt, twist=twist)
+    two = dict(duration_s=8, l0=dict(stroke, accel=0.12, decel=0.18),
+               move=dict(move, hz=0.20), tilt=dict(tilt, link="independent",
+               hz=0.42), twist=dict(twist, hz=0.16, link="independent"))
+    return [validate_segment(item) for item in (one, two)]
+
+
+def demo_tracks():
+    first, second = demo_segments()
+    seconds = {"l0": (5, 4), "move": (7, 4), "tilt": (3, 5), "twist": (4, 3)}
+    return {name: [dict(duration_s=length, settings=segment[name])
+                   for length, segment in zip(seconds[name], (first, second))]
+            for name in MODULES}
+
+
+def generation(value):
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError("generation must be a nonnegative integer")
+    return value
+
+
+class Playback:
+    def __init__(self, session, settings=None):
+        self.lock = threading.RLock()
+        self.session = session
+        self.engine = Engine()
+        self.positions = dict.fromkeys(AXES, 5000)
+        self.measurement = Measurement(settings)
+        self.mode = "semantic"
+        self.l0_only = False
+        self.revision = self.frames = self.control_revision = 0
+        self.phase = "waiting"
+        self.stream_id = None
+        self.generation = self.barrier = -1
+        self.sealed = False
+        self.last_patch = None
+        self.segments = []
+        self.cycle = None
+        self.index = None
+        self.queue = deque()
+        self.started = self.accepted_at = self.first_frame_at = None
+        self.last_tick = None
+        self.last_step_ms = round(FRAME_S * 1000)
+
+    def state(self, include_tracks=True):
+        with self.lock:
+            axes = ("L0",) if self.l0_only else AXES
+            line = " ".join(f"{a}{self.positions[a]:04d}I{self.last_step_ms}"
+                            for a in axes)
+            current = self.segments[self.index] if self.index is not None else None
+            cycle = self.cycle
+            if cycle:
+                current = cycle.current()
+            result = dict(
+                active=True, host_version=HOST_VERSION, session=self.session, mode=self.mode,
+                l0_only=self.l0_only, phase=self.phase, revision=self.revision,
+                control_revision=self.control_revision,
+                stream_id=self.stream_id, generation=self.generation,
+                barrier_generation=self.barrier, last_seq=len(self.segments)-1,
+                sealed=self.sealed, segment_index=self.index,
+                segment_count=len(self.segments), frames=self.frames,
+                accepted_at=self.accepted_at, first_frame_at=self.first_frame_at,
+                current_segment=current, positions=dict(self.positions),
+                current_radii=self.engine.current_radii(),
+                tcode=((self.measurement.last_line or "")
+                       if self.measurement.active else line + "\n"),
+                measurement=self.measurement.state(), cycling=bool(cycle),
+                track_indices=cycle.indices.copy() if cycle else {},
+                track_lengths={n: len(t) for n, t in cycle.tracks.items()} if cycle else {},
+                track_durations=cycle.durations() if cycle else {},
+            )
+            if include_tracks and cycle:
+                result["tracks"] = cycle.tracks.copy()
+            return result
+
+    def align_engine(self):
+        self.engine.resume_at({axis: self.measurement.normalized(axis, pos)
+                               for axis, pos in self.positions.items()})
+
+    def restore_idle(self, snapshot):
+        """Keep an open browser and its held pose across a host update."""
+        self.positions = {axis: coordinate(snapshot["positions"][axis]) for axis in AXES}
+        self.mode, self.l0_only = snapshot["mode"], snapshot["l0_only"]
+        self.frames, self.revision = snapshot["frames"], snapshot["revision"] + 1
+        self.phase = snapshot["phase"]
+        self.barrier = self.generation = self._next_generation()
+        self.sealed = True
+        if snapshot.get("current_segment") is not None:
+            self.segments = [validate_segment(snapshot["current_segment"])]
+            self.index = 0
+        self.align_engine()
+
+    def _clear(self, phase):
+        self.queue.clear()
+        self.segments = []
+        self.cycle = None
+        self.stream_id = self.index = self.started = self.last_tick = None
+        self.accepted_at = self.first_frame_at = None
+        self.last_patch = None
+        self.sealed = True
+        self.phase = phase
+        self.revision += 1
+
+    def _next_generation(self):
+        return max(self.barrier+1, self.generation+1, time.time_ns()//1_000_000)
+
+    def configure(self, fields):
+        if not fields or set(fields) - {"mode", "l0_only", "generation"}:
+            raise ValueError("Unknown preview setting")
+        mode = fields.get("mode", self.mode)
+        single = fields.get("l0_only", self.l0_only)
+        if mode not in ("semantic", "free") or type(single) is not bool:
+            raise ValueError("Invalid preview setting")
+        stamp = fields.get("generation")
+        if stamp is not None and generation(stamp) < max(self.barrier, self.generation):
+            raise ValueError("This setting has been superseded")
+        if (mode, single) == (self.mode, self.l0_only):
+            return
+        self.mode, self.l0_only = mode, single
+        if single and self.measurement.active and self.measurement.axis != "L0":
+            self.measurement.select("L0", self.positions)
+            self.measurement.last_line = None
+        # A deliberate setting change seals additions from the old planner.
+        self.barrier = self._next_generation() if stamp is None else stamp
+        self.sealed = True
+        self.revision += 1
+
+    def measure(self, data):
+        m = self.measurement
+        op = data.get("action")
+        if op in ("enter", "exit"):
+            enter = op == "enter"
+            if m.active == enter:
+                return
+            self.barrier = self.generation = self._next_generation()
+            self._clear("measuring" if enter else "holding")
+            m.active, m.last_line = enter, None
+            if enter:
+                m.select("L0" if self.l0_only else m.axis, self.positions)
+            else:
+                self.align_engine()
+                m.save()
+            return
+        if not m.active:
+            raise ValueError("请先进入测量模式。")
+        axis = data.get("axis", m.axis)
+        if axis not in AXES:
+            raise ValueError("无效的测量轴。")
+        if op == "limits":
+            m.set_limits(axis, data.get("low"), data.get("high"))
+        elif op == "live":
+            if type(data.get("value")) is not bool:
+                raise ValueError("滑动即发送须选开或关。")
+            m.live = data["value"]
+            m.save()
+        elif self.l0_only and axis != "L0":
+            raise ValueError("目前只使用 L0。")
+        elif op == "axis":
+            m.select(axis, self.positions)
+        elif axis != m.axis:
+            raise ValueError("测量轴已切换，请重试。")
+        elif op in ("lower", "upper", "position", "send", "center"):
+            pos = 5000 if op == "center" else coordinate(data.get("value", m.value))
+            m.value = pos
+            if op in ("lower", "upper"):
+                low, high = m.limits[axis]
+                m.set_limits(axis, pos if op == "lower" else low,
+                             pos if op == "upper" else high)
+            elif m.live or op in ("send", "center"):
+                self.positions[axis] = pos
+                self.last_step_ms = 80
+                m.last_line = f"{axis}{pos:04d}I80\n"
+                self.frames += 1
+        else:
+            raise ValueError("未知的测量操作。")
+        self.revision += 1
+
+    def add(self, data):
+        if (not {"seq", "segment", "stream_id"} <= data.keys()
+                or data.keys() - {"seq", "segment", "stream_id", "generation"}):
+            raise ValueError("Expected stream_id, seq and a complete segment")
+        sid, seq = data["stream_id"], data["seq"]
+        if (not isinstance(sid, str) or not 0 < len(sid) <= 150
+                or type(seq) is not int or not 0 <= seq < MAX_SEGMENTS):
+            raise ValueError("Invalid stream or sequence")
+        item = validate_segment(data["segment"])
+        if self.cycle and sid == self.stream_id:
+            raise ValueError("Cannot add a timed segment to cyclic playback")
+        if sid != self.stream_id:
+            stamp = generation(data.get("generation"))
+            if seq != 0 or stamp <= self.generation or stamp < self.barrier:
+                raise ValueError("Obsolete stream or missing first segment")
+            self._clear("playing")
+            self.stream_id, self.generation = sid, stamp
+            self.sealed = False
+            self.accepted_at = time.time()
+        elif "generation" in data and generation(data["generation"]) != self.generation:
+            raise ValueError("Stream generation mismatch")
+        if seq < len(self.segments) and self.segments[seq] == item:
+            return
+        if self.sealed or seq != len(self.segments):
+            raise ValueError("Closed stream or unexpected sequence")
+        self.segments.append(item)
+        self.queue.append(seq)
+        self.revision += 1
+
+    def start_cycle(self, data):
+        if data.keys() - {"preserve_modules"} != {"generation", "stream_id", "tracks"}:
+            raise ValueError("A cycle needs generation, stream_id and tracks")
+        stamp, sid = generation(data["generation"]), data["stream_id"]
+        if not isinstance(sid, str) or not 0 < len(sid) <= 150:
+            raise ValueError("Invalid cycle stream ID")
+        preserve = data.get("preserve_modules", [])
+        if not isinstance(preserve, list):
+            raise ValueError("preserve_modules must be a list")
+        program = Cycle(data["tracks"], preserve)
+        if sid == self.stream_id:
+            if self.cycle and stamp == self.generation and program.initial == self.cycle.initial:
+                return
+            raise ValueError("Cannot replace an existing stream under the same ID")
+        if stamp <= self.generation or stamp < self.barrier:
+            raise ValueError("Obsolete cycle generation")
+        if self.cycle and preserve:
+            program.preserve_from(self.cycle, preserve)
+        last_tick = self.last_tick if program.inherited else None
+        self._clear("playing")
+        self.last_tick = last_tick
+        self.stream_id, self.generation, self.cycle = sid, stamp, program
+        self.sealed = False
+        self.accepted_at = time.time()
+
+    def append_preset(self, data):
+        if data.keys() != {"generation", "stream_id", "module", "index", "preset"}:
+            raise ValueError("Invalid cycle append record")
+        if (self.cycle is None or data["stream_id"] != self.stream_id
+                or generation(data["generation"]) != self.generation
+                or self.generation < self.barrier):
+            raise ValueError("Obsolete cycle")
+        name, index, preset = data["module"], data["index"], data["preset"]
+        if self.sealed or (isinstance(name, str) and name in self.cycle.inherited):
+            # Retransmissions may match but never extend a closed or inherited track.
+            if (name not in self.cycle.tracks or type(index) is not int
+                    or not 0 <= index < len(self.cycle.tracks[name])):
+                raise ValueError("Cycle track is sealed or inherited")
+        if self.cycle.append(name, index, preset):
+            self.revision += 1
+
+    def patch_cycle(self, data):
+        if data.keys() != {"generation", "edits"} or self.cycle is None:
+            raise ValueError("A cycle patch needs an active cycle, generation and edits")
+        stamp = generation(data["generation"])
+        if stamp < max(self.generation, self.barrier):
+            raise ValueError("Obsolete cycle patch")
+        signature = json.dumps(data["edits"], sort_keys=True, allow_nan=False)
+        if stamp == self.generation:
+            if signature == self.last_patch:
+                return
+            raise ValueError("Cycle patch generation already used")
+        self.cycle.patch(data["edits"])
+        self.last_patch = signature
+        self.generation, self.sealed = stamp, True
+        self.accepted_at, self.first_frame_at = time.time(), None
+        self.revision += 1
+
+    def command(self, action, data):
+        if not isinstance(data, dict):
+            raise ValueError("A JSON object is required")
+        with self.lock:
+            expected = data.get("expected_controls")
+            if "expected_controls" in data:
+                if type(expected) is not int or expected != self.control_revision:
+                    raise ValueError("预览选项已变更，本轮编排已取消。")
+                data = {k: v for k, v in data.items() if k != "expected_controls"}
+            old_controls = (self.mode, self.l0_only, self.measurement.active)
+            if action == "measure":
+                self.measure(data)
+            elif self.measurement.active and (action in ("demo", "segment", "seal",
+                                                         "cycle", "cycle_append", "cycle_patch")
+                                              or "generation" in data):
+                raise ValueError("测量模式中，自动编排已暂停。")
+            elif action == "config":
+                self.configure(data)
+            elif action == "segment":
+                self.add(data)
+            elif action == "cycle":
+                self.start_cycle(data)
+            elif action == "cycle_append":
+                self.append_preset(data)
+            elif action == "cycle_patch":
+                self.patch_cycle(data)
+            elif action == "seal":
+                if not self.stream_id or data.get("stream_id") != self.stream_id:
+                    raise ValueError("Obsolete stream")
+                self.sealed = True
+            elif action == "stop":
+                if ("generation" in data and
+                        generation(data["generation"]) < max(self.barrier, self.generation)):
+                    raise ValueError("This stop has been superseded")
+                self.barrier = self.generation = self._next_generation()
+                self._clear("measuring" if self.measurement.active else "stopped")
+            elif action == "demo":
+                sid = secrets.token_hex(10)
+                stamp = self._next_generation()
+                self.barrier = stamp
+                self.start_cycle(dict(stream_id=sid, generation=stamp, tracks=demo_tracks()))
+                self.sealed = True
+            else:
+                raise ValueError("Unknown action")
+            if expected is None and (old_controls != (self.mode, self.l0_only, self.measurement.active)
+                                     or action in ("demo", "stop")):
+                self.control_revision += 1
+            return self.state()
+
+    def tick(self, now):
+        with self.lock:
+            if self.measurement.active:
+                return
+            if self.cycle:
+                if self.cycle.advance(now, self.l0_only):
+                    self.revision += 1
+                segment = self.cycle.current()
+            else:
+                if (self.started is not None
+                        and now-self.started >= self.segments[self.index]["duration_s"]):
+                    self.started = None
+                    self.phase = "holding"
+                if self.started is None:
+                    if not self.queue:
+                        self.last_tick = None
+                        return
+                    self.index = self.queue.popleft()
+                    self.phase, self.started = "playing", now
+                    self.revision += 1
+                segment = self.segments[self.index]
+            dt = FRAME_S if self.last_tick is None else min(0.1, now-self.last_tick)
+            self.last_tick = now
+            targets = self.engine.step(segment, dt, l0_only=self.l0_only)
+            for axis in (("L0",) if self.l0_only else AXES):
+                self.positions[axis] = self.measurement.mapped(axis, targets[axis])
+            self.last_step_ms = max(1, round(dt*1000))
+            self.frames += 1
+            if self.first_frame_at is None:
+                self.first_frame_at = time.time()
+
+
+def session_dir(session):
+    if not session or len(session) > 256:
+        raise ValueError("Invalid session ID")
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()/".cache")
+    path = base / "osr-motion-lab" / hashlib.sha256(session.encode()).hexdigest()[:32]
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+@contextmanager
+def launch_lock(path):
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            if not handle.tell():
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+class PreviewHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(WEB), **kwargs)
+
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, data, status=200):
+        raw = json.dumps(data, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def valid_host(self):
+        if self.headers.get("Host") != self.server.authority:
+            self.send_error(403)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.valid_host():
+            return
+        location = urlsplit(self.path)
+        path = location.path
+        if path == "/api/state":
+            detailed = parse_qs(location.query).get("tracks") == ["1"]
+            self.send_json(self.server.playback.state(include_tracks=detailed))
+        elif path == "/api/ping":
+            self.send_json({"session": self.server.playback.session, "version": HOST_VERSION})
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        if not self.valid_host():
+            return
+        api = urlsplit(self.path).path
+        origin, key = self.headers.get("Origin"), self.headers.get("X-Preview-Key", "")
+        trusted = secrets.compare_digest(key, self.server.key)
+        if (not trusted and origin != self.server.origin) or not api.startswith("/api/"):
+            self.send_error(403)
+            return
+        action = api[5:]
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+            if not 0 <= size <= MAX_COMMAND_BYTES:
+                raise ValueError("Invalid request size")
+            payload = json.loads(self.rfile.read(size))
+            if action == "close" and trusted:
+                self.send_json({"active": False})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            self.send_json(self.server.playback.command(action, payload))
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            self.send_json({"error": str(exc)}, 400)
+
+
+def serve(session, descriptor):
+    handoff = json.loads(os.environ.pop("OSR_LAB_IDLE_HANDOFF", "null"))
+    port = handoff["port"] if handoff else 0
+    server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
+    server.daemon_threads = True
+    server.authority = "127.0.0.1:" + str(server.server_port)
+    server.origin = "http://" + server.authority
+    server.key = secrets.token_hex(24)
+    server.playback = Playback(session, descriptor.with_name("measurement.json"))
+    if handoff:
+        server.playback.restore_idle(handoff["snapshot"])
+    meta = dict(url=server.origin, key=server.key, session=session)
+    tmp = descriptor.with_suffix(".tmp")
+    tmp.write_text(json.dumps(meta), encoding="utf-8")
+    tmp.replace(descriptor)
+    halt = threading.Event()
+
+    def animate():
+        while not halt.wait(FRAME_S):
+            server.playback.tick(time.monotonic())
+
+    worker = threading.Thread(target=animate, daemon=True)
+    worker.start()
+    try:
+        server.serve_forever(poll_interval=0.1)
+    finally:
+        halt.set()
+        worker.join()
+        server.server_close()
+        if read_descriptor(descriptor) == meta:
+            descriptor.unlink(missing_ok=True)
+
+
+def read_descriptor(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def request(meta, action="state", data=None):
+    headers = {"X-Preview-Key": meta["key"], "Content-Type": "application/json"}
+    req = Request(meta["url"]+"/api/"+action, headers=headers,
+                  data=None if data is None else json.dumps(data).encode())
+    try:
+        with urlopen(req, timeout=2) as reply:
+            result = json.load(reply)
+    except HTTPError as exc:
+        raise ValueError(exc.read().decode(errors="replace")[:400]) from exc
+    result["url"] = meta["url"] + "/"
+    return result
+
+
+def running(descriptor, session):
+    meta = read_descriptor(descriptor)
+    if (not isinstance(meta, dict) or meta.get("session") != session
+            or not str(meta.get("url", "")).startswith("http://127.0.0.1:")):
+        return None
+    try:
+        if request(meta, "ping").get("session") == session:
+            return meta
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def start(session, path):
+    descriptor = path / "preview.json"
+    with launch_lock(path / "launch.lock"):
+        meta = running(descriptor, session)
+        env = os.environ.copy()
+        if meta:
+            if request(meta, "ping").get("version", 1) >= HOST_VERSION:
+                return meta
+            snapshot = request(meta)
+            if snapshot["phase"] == "playing" or snapshot.get("measurement", {}).get("active"):
+                return meta
+            env["OSR_LAB_IDLE_HANDOFF"] = json.dumps({
+                "port": urlsplit(meta["url"]).port, "snapshot": snapshot,
+            })
+            request(meta, "close", {})
+            for _ in range(50):
+                if not descriptor.exists():
+                    break
+                time.sleep(0.05)
+            if descriptor.exists():
+                raise ValueError("旧版模拟器仍在退出，请稍后重试。")
+        cmd = [sys.executable, "-B", str(Path(__file__).resolve()),
+               "--session", session, "serve"]
+        log = path / "preview.log"
+        with log.open("w", encoding="utf-8") as output:
+            host = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=output,
+                                    stderr=output, close_fds=True, env=env,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                    start_new_session=os.name != "nt")
+        for _ in range(50):
+            meta = running(descriptor, session)
+            if meta:
+                return meta
+            if host.poll() is not None:
+                break
+            time.sleep(0.1)
+        raise ValueError(f"Preview did not start. Details in {log}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", required=True)
+    actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
+               "cycle_append", "cycle_patch", "stop", "close", "demo", "serve")
+    parser.add_argument("action", choices=actions)
+    parser.add_argument("payload", nargs="?", default="{}")
+    parser.add_argument("--open", action="store_true", dest="open_browser")
+    args = parser.parse_args()
+    path = session_dir(args.session)
+    descriptor = path / "preview.json"
+    if args.action == "serve":
+        serve(args.session, descriptor)
+        return
+    meta = (start(args.session, path) if args.action == "start"
+            else running(descriptor, args.session))
+    if not meta:
+        if args.action not in ("status", "close", "stop"):
+            raise ValueError("Start the motion lab in this conversation first.")
+        result = {"active": False}
+    elif args.action in ("start", "status"):
+        result = request(meta, "state?tracks=1")
+    else:
+        result = request(meta, args.action, json.loads(args.payload))
+    if args.open_browser and meta:
+        webbrowser.open(meta["url"]+"/")
+    print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, URLError) as error:
+        sys.exit(str(error))

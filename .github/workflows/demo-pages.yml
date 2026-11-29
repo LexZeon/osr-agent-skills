@@ -1,0 +1,99 @@
+name: Publish demo pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/cover-en.jpg
+      - docs/cover-zh.jpg
+      - .github/workflows/demo-pages.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'release' || github.event.release.tag_name == 'v11.0.0'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.assets.outputs.ready }}
+    steps:
+      - name: Check for published recordings
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(curl --silent --show-error --retry 3 -o "$RUNNER_TEMP/release.json" \
+            --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/v11.0.0")
+          case "$status" in
+            200)
+              if jq -e '(.draft == false) and
+                ([.assets[] | select(.state == "uploaded") | .name] |
+                (index("osr-agent-skills.mp4") != null and index("osr-agent-skills-demo1.mp4") != null))' \
+                "$RUNNER_TEMP/release.json" >/dev/null; then
+                echo "ready=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi ;;
+            404) ;;
+            *) echo "Release lookup returned HTTP $status." >&2; exit 1 ;;
+          esac
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "Waiting for the published v11.0.0 recordings."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "The published v11.0.0 release must contain both recordings." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        if: steps.assets.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Assemble site with original recordings
+        if: steps.assets.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p _site/media
+          cp -R site/. _site/
+          cp docs/cover-en.jpg docs/cover-zh.jpg _site/media/
+          gh release download v11.0.0 --repo "$GITHUB_REPOSITORY" --dir _site/media \
+            --pattern osr-agent-skills.mp4 --pattern osr-agent-skills-demo1.mp4
+          cd _site/media
+          sha256sum --strict --check <<'SUMS'
+          a28aef379197832f8dd47b89ebd2ebce229b49cbf42a9cb97890063e8e38d292  osr-agent-skills.mp4
+          c2cc758226497b81433ed26eaa9dc0126ee89f5e0323182142b0f35462928e3b  osr-agent-skills-demo1.mp4
+          SUMS
+
+      - name: Upload site
+        if: steps.assets.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy site
+        id: deployment
+        uses: actions/deploy-pages@v4

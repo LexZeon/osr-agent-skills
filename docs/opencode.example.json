@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "local/YOUR_MODEL",
+  "providers": {
+    "local": {
+      "name": "Local Ollama",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:11434/v1" },
+      "models": { "YOUR_MODEL": { "name": "Local model" } }
+    }
+  }
+}

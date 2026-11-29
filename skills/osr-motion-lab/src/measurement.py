@@ -1,0 +1,59 @@
+"""Raw single-axis preview commands and per-session output ranges."""
+
+import json
+from motion import AXES, LIMIT
+
+
+def coordinate(value):
+    if type(value) is not int or not 0 <= value <= LIMIT:
+        raise ValueError("指令坐标须为 0～9999 的整数。")
+    return value
+
+
+class Measurement:
+    def __init__(self, settings=None):
+        self.settings = settings
+        self.active = False
+        self.axis = "L0"
+        self.value = 5000
+        self.live = True
+        self.last_line = None
+        self.limits = dict.fromkeys(AXES, (0, LIMIT))
+        if settings and settings.is_file():
+            data = json.loads(settings.read_text(encoding="utf-8"))
+            for axis, pair in data["limits"].items():
+                if axis not in AXES or len(pair) != 2:
+                    raise ValueError("无效的模拟器轴限位设置。")
+                self.limits[axis] = tuple(sorted(coordinate(v) for v in pair))
+            if data.get("axis") in AXES:
+                self.axis = data["axis"]
+            self.value = coordinate(data.get("value", 5000))
+            self.live = data.get("live", True) is True
+
+    def state(self):
+        return dict(active=self.active, axis=self.axis, value=self.value,
+                    live=self.live, limits=dict(self.limits))
+
+    def save(self):
+        if self.settings:
+            tmp = self.settings.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state()), encoding="utf-8")
+            tmp.replace(self.settings)
+
+    def select(self, axis, positions):
+        self.axis = axis
+        self.value = positions[axis]
+
+    def set_limits(self, axis, low, high):
+        self.limits[axis] = tuple(sorted((coordinate(low), coordinate(high))))
+        self.save()
+
+    def mapped(self, axis, normalized_code):
+        low, high = self.limits[axis]
+        return round(low + (high-low) * normalized_code / LIMIT)
+
+    def normalized(self, axis, pos):
+        low, high = self.limits[axis]
+        if low == high:
+            return 0.5
+        return min(1.0, max(0.0, (pos-low)/(high-low)))

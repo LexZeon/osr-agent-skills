@@ -1,0 +1,605 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const commandName = "osr-motion-lab";
+const loopbackHosts = ["127.0.0.1", "localhost", "[::1]"];
+const moduleNames = ["l0", "move", "tilt", "twist"];
+const values = (...items) => ({type: "string", enum: items});
+const decisions = ["keep", "stop", ...["follow", "partial", "independent"].flatMap(
+  choice => ["cycle", "edit", "once"].map(operation => choice + "_" + operation))];
+const turnFields = {
+  reply: {type: "string"}, intent: values(...decisions),
+  scope: values("current", "only_L0", "all_axes"),
+};
+const turnFormat = {type: "json_schema", json_schema: {name: "motion_turn", strict: true,
+  schema: {type: "object", properties: turnFields, required: Object.keys(turnFields), additionalProperties: false}}};
+const semanticIntents = decisions.filter(intent =>
+  intent === "keep" || intent === "stop" || intent.startsWith("follow_"));
+// Explicit instructions to preserve the whole program also apply in free mode.
+// A request to preserve the OTHER fields during an edit is a different control.
+function requestsUnchangedPlayback(text) {
+  if (/(?:^|[。！？.!?；;，,\s])(?:停(?:下|住|止)?|stop(?: playback)?)(?:[。！？.!?；;，,\s]|$)/iu.test(text)) return false;
+  const clauses = text.trim().replace(/[。！？.!?]+$/u, "").split(/[。！？.!?；;\n]/u);
+  const last = clauses.at(-1)?.trim();
+  return /^(?:请|先|就)?(?:动作保持(?:现状|原样|不变)|保持(?:当前|现有|原有)动作(?:不变|原样)?|(?:不要|别)(?:改|改变|更改|调整)动作)$/u.test(last) ||
+    /^(?:(?:please|just)\s+)?(?:keep (?:the |our )?(?:current (?:motion|movement|settings|program)|(?:motion|movement|playback|settings) (?:unchanged|as (?:they are|it is)))|(?:do not|don't) change (?:the |our )?(?:motion|movement|program|settings))$/iu.test(last);
+}
+// A readout or whole-program hold preserves the user's axis checkbox. An
+// explicit axis command in a separate clause may still change the output mask.
+function scopeForReadout(text, holding) {
+  const asksSelection = /(?:哪个|哪些|什么)(?:轴|模式|方式)|(?:哪些|哪几)(?:根|个)?轴|\b(?:which|what)\s+(?:axes|axis|mode|setting)\b/iu.test(text);
+  if (!holding && !asksSelection) return null;
+  const clauses = text.match(/[^。！？.!?；;\n]+[?？]?/gu) || [];
+  for (const clause of clauses) {
+    if (/[?？]\s*$/u.test(clause) || /(?:请问|是否|是不是|哪个|哪些)|\b(?:which|whether|are we|is it)\b/iu.test(clause)) continue;
+    if (/(?:只用|只要|只使用|仅(?:启用|使用|允许)?|只允许)\s*L0|\bonly (?:use |enable |allow )?L0\b/iu.test(clause)) return "only_L0";
+    if (/(?:开放|启用|允许|开启|恢复)(?:所有|全部|六)(?:的)?轴|\b(?:enable|allow|use) all (?:six )?axes\b/iu.test(clause)) return "all_axes";
+  }
+  return "current";
+}
+const modePolicy = {
+  free: "Current mode: FREE CHOICE. Decide personally whether to follow, partially adopt, choose a different motion, or keep the current program. Your visible answer expresses your choice. For a motion select its actual operation: follow_cycle, partial_cycle or independent_cycle for loops; use the corresponding _edit for changing a loop or _once for timed stages. Use keep when you decide to keep the whole current program.",
+  semantic: "Current mode: FOLLOW (semantic). For a continuous motion request choose follow_cycle. For a parameter change in a playing loop choose follow_edit. For timed stages choose follow_once. If the reply agrees to start or change any motion, select that action. Use keep for a question or conversation that leaves motion as it is.",
+};
+const decisionGuide = [
+  "Speak to the user of this motion simulator. Decide what you want to do. Write reply first, then label exactly what that reply chose in intent, then set scope.",
+  "intent: keep = leave playback as it is (including ordinary chat or questions); stop = stop playback. A request for a repeating movement takes a _cycle intent. A change to settings in an existing loop takes _edit. A finite sequence takes _once.",
+  "For a movement join the choice and operation with an underscore. An isolated change to a field with other settings preserved takes _edit. Use keep when the whole program continues. Honor explicit stops, axis controls and manual measurement in either mode.",
+  "reply: use the latest user's language unless they request a different one. For a motion request briefly describe your intention in ordinary words. Leave numeric settings, units and percentages out of the reply. Parameters are chosen later. Use future intent, never claim the change already happened. For questions answer directly, with measured values if useful. When asked which mode is active, name the mode selected in the preview in the user's language.",
+  "scope: only_L0 when the user explicitly restricts playback to L0; all_axes when the user explicitly enables all axes; current otherwise. Editing L0 while preserving other modules keeps the current scope.",
+  "For follow, stick to what the user asked and leave any unspecified settings open. For a partial or independent choice, your visible reply is the precise action instruction. State the actual change you choose in one sentence. The executor will get that sentence verbatim.",
+  "Module speeds can be constants or repeating time/Hz curves. L0 uses separate upward and downward speeds and eases to zero at reversal. Move and tilt each have independent X (left/right) and Y (front/back) radii, a rotational speed, direction and optional angle in degrees: 0 points right, 90 points forward. Each X/Y radius independently stays fixed or changes at a constant rate toward a target. It can keep changing at zero angular speed. Zero speed holds phase. Twist has rotational speed, excursion, direction and optional coupling.",
+].join("\n");
+
+async function runPython(python, script, id, args, signal) {
+  try {
+    const result = await run(python, ["-B", script, "--session", id, ...args], {
+      windowsHide: true, encoding: "utf8", env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+      timeout: 25000, signal,
+    });
+    return JSON.parse(result.stdout.trim());
+  } catch (error) {
+    throw new Error(error.stderr?.trim() || error.stdout?.trim() || error.message);
+  }
+}
+
+function transcript(messages) {
+  const result = [];
+  let turn = [];
+  for (const m of messages) {
+    if (m.type === "idle") {
+      if (m.outcome === "succeeded") result.push(...turn);
+      turn = [];
+    } else if (m.type === "user" && m.text?.trim()) {
+      turn.push({ id: m.id, role: "user", text: m.text.trim() });
+    } else if (m.type === "assistant" && !m.error && m.finish === "stop" && m.time?.completed) {
+      const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim();
+      if (text) turn.push({ id: m.id, role: "assistant", text, model: m.model });
+    }
+  }
+  return result.concat(turn);
+}
+
+export default {
+  id: commandName,
+  async setup(ctx) {
+    const project = import.meta.url.startsWith("file:")
+      ? fileURLToPath(new URL("../../", import.meta.url)) : process.cwd();
+    const candidates = process.env.OSR_LAB_PACKAGE ? [resolve(process.env.OSR_LAB_PACKAGE)] :
+      [project, join(project, ".opencode", "runtime", "osr-motion-lab-v11"), join(project, "skills", commandName)];
+    const root = candidates.find(path => existsSync(join(path, "src", "lab.py")));
+    if (!root) throw new Error("Cannot find Motion Lab. Set OSR_LAB_PACKAGE to the directory containing SKILL.md and src/lab.py.");
+    const python = process.env.OSR_LAB_PYTHON || (process.platform === "win32" ? "python" : "python3");
+    const plannerURL = new URL(process.env.OSR_LAB_PLANNER_URL || "http://127.0.0.1:11434/api/chat");
+    if (!["http:", "https:"].includes(plannerURL.protocol) || !loopbackHosts.includes(plannerURL.hostname) ||
+        plannerURL.username || plannerURL.password) {
+      throw new Error("OSR_LAB_PLANNER_URL must be an HTTP(S) endpoint on localhost.");
+    }
+    const plannerModel = model => process.env.OSR_LAB_PLANNER_MODEL?.trim() ||
+      (model?.providerID === "local" ? model.id : undefined);
+    const invoke = (id, action, payload, signal) => runPython(python, join(root, "src", "lab.py"), id,
+      [action, ...(payload === undefined ? [] : [JSON.stringify(payload)])], signal);
+    async function previewWriter(chat) {
+      const base = process.env.LOCALAPPDATA || join(homedir(), ".cache");
+      const id = createHash("sha256").update(chat.id).digest("hex").slice(0, 32);
+      const path = join(base, "osr-motion-lab", id, "preview.json");
+      let server;
+      try { server = JSON.parse(await readFile(path, "utf8")); } catch { /* Older preview host. */ }
+      if (!server?.key || server.session !== chat.id || !chat.previewURL ||
+          new URL(chat.previewURL).origin !== server.url || new URL(server.url).hostname !== "127.0.0.1") {
+        return (action, payload) => invoke(chat.id, action, payload);
+      }
+      return async (action, payload) => {
+        const response = await fetch(new URL("/api/" + action, server.url), {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(4000),
+          headers: {"Content-Type": "application/json", "X-Preview-Key": server.key},
+          body: JSON.stringify(payload),
+        });
+        const state = await response.json();
+        if (!response.ok || state.session !== chat.id) throw new Error(state.error || "模拟器未接受本次更新。");
+        return state;
+      };
+    }
+    const key = id => "lab/" + id;
+    const chats = new Map();
+    const lifetime = new AbortController();
+    const commands = new Map();
+    function create(id, record = {}) {
+      const chat = { id, checkpoint: record.checkpoint || "", excluded: new Set(record.excluded), inputs: new Set(),
+        latest: null, job: null, dispatch: null, ready: false, error: "", timing: null, submitted: 0, firstText: null, previewURL: null };
+      chats.set(id, chat);
+      return chat;
+    }
+    const persist = chat => ctx.storage.set(key(chat.id), { checkpoint: chat.checkpoint, excluded: [...chat.excluded] });
+    for (const item of (await ctx.storage.scan({ prefix: "lab/", limit: 1000 })).entries) {
+      create(item.key.slice(4), item.value);
+    }
+    async function readPreview(chat, signal, includeTracks = false) {
+      // Read the current configuration directly from this conversation's loopback preview.
+      if (chat.previewURL) {
+        try {
+          const timeout = AbortSignal.timeout(800);
+          const reply = await fetch(new URL(includeTracks ? "api/state?tracks=1" : "api/state", chat.previewURL), {
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error", cache: "no-store",
+          });
+          if (reply.ok) {
+            const state = await reply.json();
+            if (state.session === chat.id) return state;
+          }
+        } catch { signal?.throwIfAborted(); }
+      }
+      const state = await invoke(chat.id, "status", undefined, signal);
+      chat.previewURL = state.active ? state.url : null;
+      return state;
+    }
+    async function liveInChat(id) {
+      const paths = ["osr-love-bridge-v4", "osr-love-bridge-v3"].map((name, index) =>
+        join(root, "..", name, "src", "osr_bridge_v" + (4 - index) + ".py")).filter(existsSync);
+      const states = await Promise.all(paths.map(path => runPython(python, path, id, ["--status"])));
+      return states.some(state => state.active);
+    }
+    function cancel(chat) {
+      if (!chat) return;
+      chat.job?.abort();
+      chat.ready = false;
+    }
+    async function forget(chat) {
+      if (!chat) return;
+      cancel(chat);
+      chats.delete(chat.id);
+      await ctx.storage.remove(key(chat.id));
+    }
+    async function plan(chat, job) {
+      const { signal } = job;
+      const latest = chat.latest;
+      await chat.dispatch?.catch(() => {});
+      signal.throwIfAborted();
+      const [current, history] = await Promise.all([
+        readPreview(chat, signal, true), ctx.session.context({ sessionID: chat.id }),
+      ]);
+      signal.throwIfAborted();
+      if (!current.active) { await forget(chat); return; }
+      const messages = transcript(history);
+      const final = messages.at(-1);
+      if (!final || final.role !== "assistant" || final.id !== history.findLast(m => m.type === "assistant")?.id
+          || final.id === chat.checkpoint || messages.findLast(m => m.role === "user")?.id !== latest) return;
+      if (current.measurement?.active || current.barrier_generation >= chat.submitted) {
+        chat.checkpoint = final.id;
+        chat.error = "";
+        await persist(chat);
+        return;
+      }
+      const selected = chat.decision;
+      if (!selected || selected.turnID !== latest) throw new Error("本轮没有收到完整的前台决定。");
+      if (current.mode !== selected.mode || current.control_revision !== selected.controls) return;
+      const userText = messages.findLast(m => m.role === "user" && m.id === latest).text;
+      chat.lastDecision = selected.value;
+      const send = await previewWriter(chat);
+      const writePreview = (action, payload) => send(action, {...payload, expected_controls: selected.controls});
+      const completed = history.findLast(m => m.id === final.id).time.completed;
+      const timing = { submitted_to_text_ms: chat.firstText === null ? null : chat.firstText - chat.submitted,
+        completed_reply_at_ms: completed, first_segment_ms: null, first_frame_ms: null, planner_done_ms: null };
+      chat.timing = timing;
+      let streamID = randomUUID();
+      const generation = Math.max(chat.submitted, 1 + (current.generation || 0), 1 + (current.barrier_generation || 0));
+      let queue = Promise.resolve(), steps = 0, terminal = "", hasAxes = false, accepted = false, processing = true;
+      let trackLengths = null;
+      let failure;
+      const active = () => processing && !signal.aborted && chats.get(chat.id) === chat && chat.latest === latest;
+      async function checkpoint() {
+        if (chats.get(chat.id) !== chat) return;
+        chat.checkpoint = final.id;
+        await persist(chat);
+      }
+      function sync(state) {
+        if (state.stream_id !== streamID) return;
+        if (Number.isFinite(state.accepted_at)) timing.first_segment_ms = Math.round(state.accepted_at * 1000 - completed);
+        if (Number.isFinite(state.first_frame_at)) timing.first_frame_ms = Math.round(state.first_frame_at * 1000 - completed);
+      }
+      function enqueue(action, payload) {
+        queue = queue.then(async () => {
+          if (!active()) return;
+          const reply = await writePreview(action, payload);
+          sync(reply);
+          if (["segment", "cycle", "cycle_patch"].includes(action) && !accepted) {
+            accepted = true;
+            chat.timingStream = streamID;
+            await checkpoint();
+          }
+        });
+        void queue.catch(error => { failure = error; });
+      }
+      function receive(item) {
+        if (!active()) throw new Error("规划已取消。");
+        if (failure) throw failure;
+        if (terminal || !item || typeof item !== "object") throw new Error("动作记录顺序无效。");
+        const action = item.action;
+        if (action === "edit" && !steps && !trackLengths && current.cycling) {
+          if (current.host_version >= 4) {
+            streamID = current.stream_id;
+            enqueue("cycle_patch", { generation, edits: item.edits });
+          } else {
+            // An already playing v3 host can accept complete lists without being restarted.
+            const tracks = structuredClone(current.tracks);
+            for (const [name, rows] of Object.entries(item.edits)) {
+              rows.forEach((fields, i) => Object.assign(tracks[name][i].settings, fields));
+            }
+            enqueue("cycle", { stream_id: streamID, generation, tracks });
+            enqueue("seal", { stream_id: streamID });
+          }
+          terminal = "edit";
+        } else if (action === "cycle" && !steps && !trackLengths) {
+          if (!item.tracks || Object.keys(item.tracks).length !== 4 ||
+              !moduleNames.every(name => Array.isArray(item.tracks[name]) && item.tracks[name].length === 1)) {
+            throw new Error("循环开始时需包含四个模块各自的第一项。");
+          }
+          trackLengths = Object.fromEntries(moduleNames.map(name => [name, 1]));
+          const payload = { stream_id: streamID, generation, tracks: item.tracks };
+          if (item.preserve_modules?.length) {
+            if (current.host_version >= 5) payload.preserve_modules = item.preserve_modules;
+            else for (const name of item.preserve_modules) payload.tracks[name] = current.tracks[name];
+          }
+          enqueue("cycle", payload);
+        } else if (trackLengths && typeof action === "string" && action.startsWith("append_")) {
+          const module = action.slice(7);
+          if (!moduleNames.includes(module) || !item.preset || Object.keys(item).length !== 2 || trackLengths[module] >= 16) {
+            throw new Error("循环预设无效或超过模块数量上限。");
+          }
+          enqueue("cycle_append", { stream_id: streamID, generation, module, index: trackLengths[module]++, preset: item.preset });
+        } else if (action === "segment" && !trackLengths) {
+          if (!item.segment || Object.keys(item).length !== 2 || steps >= 24) throw new Error("动作段无效。");
+          enqueue("segment", { stream_id: streamID, generation, seq: steps++, segment: item.segment });
+        } else if (action === "axes" && !hasAxes && !steps && !trackLengths && typeof item.l0_only === "boolean" && Object.keys(item).length === 2) {
+          hasAxes = true;
+          enqueue("config", { l0_only: item.l0_only, generation });
+        } else if (Object.keys(item).length === 1 && (steps || trackLengths ? action === "end" : ["keep", "stop"].includes(action))) {
+          terminal = action;
+        } else throw new Error("动作记录无效。");
+      }
+      async function transact() {
+        try {
+          const {planProgram} = await import(pathToFileURL(join(root, "src", "program-planner.mjs")).href);
+          await planProgram({decision: selected.value, current, userText, spokenIntent: final.text,
+            model: plannerModel(final.model) || chat.requestModel, signal, emit: receive, plannerURL});
+          timing.planner_done_ms = Date.now() - completed;
+          // The final transport packet certifies the complete movement array.
+          if (!terminal && (trackLengths || steps)) terminal = "end";
+          if (!terminal) throw new Error("规划尚未结束。");
+          if (terminal === "end") enqueue("seal", { stream_id: streamID });
+          if (terminal === "stop") enqueue("stop", { generation });
+          await queue;
+          if (active()) { await checkpoint(); chat.error = ""; }
+        } catch (error) {
+          if (!active()) throw error;
+          const live = await readPreview(chat, signal);
+          if (live.control_revision === selected.controls && !live.measurement?.active && live.barrier_generation <= generation) throw error;
+          await checkpoint();
+          chat.error = "";
+        } finally {
+          processing = false;
+          await queue.catch(() => {});
+          if (steps || trackLengths) {
+            const live = await readPreview(chat);
+            sync(live);
+            if (live.stream_id === streamID) {
+              if (!live.sealed) await writePreview("seal", {stream_id: streamID}).catch(() => {});
+              if (!accepted) await checkpoint();
+            }
+          }
+        }
+      }
+      const task = transact();
+      chat.dispatch = task;
+      try { await task; } finally { if (chat.dispatch === task) chat.dispatch = null; }
+    }
+    function schedule(chat) {
+      if (!chat?.latest || !chat.ready || chat.job || lifetime.signal.aborted || !chats.has(chat.id)) return;
+      chat.ready = false;
+      const job = new AbortController();
+      chat.job = job;
+      void plan(chat, job).catch(error => {
+        if (job.signal.aborted) return;
+        chat.error = error.message;
+        void ctx.session.synthetic({ sessionID: chat.id, description: "模拟动作规划未完成", text: error.message, resume: false }).catch(() => {});
+      }).finally(() => {
+        if (chat.job === job) chat.job = null;
+        schedule(chat);
+      });
+    }
+    await ctx.session.hook("prompt", ({ sessionID, messageID }) => {
+      const chat = chats.get(sessionID);
+      if (!chat) return;
+      cancel(chat);
+      chat.latest = messageID;
+      chat.submitted = Date.now();
+      chat.firstText = null;
+      chat.keepExplicit = false;
+      chat.userText = "";
+      chat.decision = null;
+      chat.requestID = null;
+      chat.lastDecision = null;
+      chat.replyContext = "";
+      chat.timingStream = null;
+      chat.timing = null;
+      chat.error = "";
+      chat.inputs.add(messageID);
+    });
+    function setControls(chat, state) {
+      const profile = state.phase === "playing" ? state.current_segment?.l0 : null;
+      const legSeconds = (hz, fraction = 1) => typeof hz === "number" && hz > 0 ? Number((0.5 * fraction / hz).toFixed(4)) : null;
+      const manual = state.measurement?.active;
+      const snapshot = {
+        mode: state.mode, allowed_axes: state.l0_only ? ["L0"] : ["L0", "L1", "L2", "R0", "R1", "R2"],
+        playback: state.phase, measurement: manual
+          ? {manual: true, automatic_playback_paused: true, axis: state.measurement.axis, position: state.positions[state.measurement.axis]}
+          : {manual: false},
+        current_vertical_stroke_L0: profile ? {
+          lower_endpoint_percent: profile.low * 100, upper_endpoint_percent: profile.high * 100,
+          up_hz: profile.up_hz, down_hz: profile.down_hz,
+          up_leg_seconds: legSeconds(profile.up_hz), down_leg_seconds: legSeconds(profile.down_hz),
+          speed_at_reversal: 0, acceleration_percent_of_normalized_leg_progress: Math.round(profile.accel * 100),
+          decelerates_to_zero_before_each_reversal: true,
+          deceleration_percent_of_normalized_leg_progress: Math.round(profile.decel * 100),
+          up_deceleration_seconds: legSeconds(profile.up_hz, profile.decel),
+          down_deceleration_seconds: legSeconds(profile.down_hz, profile.decel),
+        } : null,
+      };
+      chat.mode = state.mode;
+      chat.manual = Boolean(manual);
+      chat.controls = state.control_revision;
+      snapshot.modules = state.current_segment || null;
+      snapshot.current_base_radii = state.current_radii || null;
+      chat.replyContext = "Current simulator readings: " + JSON.stringify(snapshot);
+    }
+    await ctx.session.hook("context", async event => {
+      const chat = chats.get(event.sessionID);
+      if (!chat) return;
+      const turnID = chat.latest;
+      const [state, history] = await Promise.all([readPreview(chat), ctx.session.context({sessionID: chat.id})]);
+      if (chat.latest !== turnID) return;
+      if (!state.active) { await forget(chat); return; }
+      if (state.host_version < 6) {
+        const migrated = await invoke(chat.id, "start");
+        if (migrated.host_version < 6) throw new Error("旧版预览正播放或测量。结束后输入 /osr-motion-lab 可切到 V11。");
+        chat.previewURL = migrated.url;
+        Object.assign(state, migrated);
+      }
+      const latestUser = history.findLast(message => message.type === "user" && message.id === turnID);
+      chat.userText = latestUser?.text || "";
+      chat.keepExplicit = requestsUnchangedPlayback(chat.userText);
+      for (const name of Object.keys(event.tools)) delete event.tools[name];
+      setControls(chat, state);
+
+
+    });
+    await ctx.session.hook("http.request", async event => {
+      const chat = chats.get(event.sessionID);
+      if (event.kind !== "primary" || !chat?.latest || event.model?.providerID !== "local") return;
+      const url = new URL(event.request.url);
+      if (!loopbackHosts.includes(url.hostname) || !url.pathname.endsWith("/chat/completions")) return;
+      const turnID = chat.latest;
+      const [body, current] = await Promise.all([event.request.clone().json(),
+        chat.previewURL ? readPreview(chat) : null]);
+      if (current && !current.active) return;
+      if (current && chat.latest === turnID) setControls(chat, current);
+      if (chat.latest !== turnID) return;
+      chat.requestModel = body.model;
+      // Include the simulator contract alongside the configured agent's instructions.
+      const system = body.messages?.find(message => message.role === "system");
+      const activeMode = modePolicy[chat.mode];
+      const contract = [decisionGuide, activeMode, chat.manual &&
+        "Manual measurement is active. Answer the user in this mode and keep automatic playback paused."].filter(Boolean).join("\n");
+      if (system && typeof system.content === "string") system.content += "\n\n" + contract;
+      else if (system && Array.isArray(system.content)) system.content.push({type: "text", text: contract});
+      else body.messages.unshift({role: "system", content: contract});
+      // The changing readings belong to this turn. Keeping the system prefix stable
+      // also lets a local provider reuse its prompt cache between consecutive turns.
+      const user = body.messages.findLast(message => message.role === "user");
+      const userText = typeof user?.content === "string" ? user.content :
+        (Array.isArray(user?.content) ? user.content.filter(part => part.type === "text").map(part => part.text).join("\n") : "");
+      if (user && chat.replyContext) {
+        const note = "<simulator_readings>" + chat.replyContext + "</simulator_readings>\n\n";
+        if (typeof user.content === "string") user.content = note + user.content;
+        else if (Array.isArray(user.content)) user.content.unshift({type: "text", text: note});
+      }
+      body.reasoning_effort = "none";
+      delete body.tools;
+      delete body.tool_choice;
+      delete body.parallel_tool_calls;
+      const stops = typeof body.stop === "string" ? [body.stop] : body.stop || [];
+      body.stop = [...new Set([...stops, "<execute", "<tool_call", "<function_call", "\n<think>"])];
+      if (body.reasoning) body.reasoning = { ...body.reasoning, effort: "none" };
+      const headers = new Headers(event.request.headers);
+      body.response_format = structuredClone(turnFormat);
+      if (chat.mode === "semantic") {
+        body.temperature = 0;
+        body.response_format.json_schema.schema.properties.intent = values(...semanticIntents);
+      }
+      const original = chat.userText || userText;
+      const holding = chat.keepExplicit || requestsUnchangedPlayback(original);
+      const readoutScope = chat.manual ? "current" : scopeForReadout(original, holding);
+      if (readoutScope) body.response_format.json_schema.schema.properties.scope = values(readoutScope);
+      if (chat.manual || holding) {
+        body.response_format.json_schema.schema.properties.intent = values("keep");
+      }
+      chat.requestID = randomUUID();
+      chat.decision = null;
+      headers.set("x-osr-motion-turn", turnID);
+      headers.set("x-osr-motion-request", chat.requestID);
+      headers.delete("content-length");
+      event.request = new Request(event.request, { headers, body: JSON.stringify(body) });
+    });
+    await ctx.session.hook("http.response", async event => {
+      const chat = chats.get(event.sessionID);
+      const turnID = event.request.headers.get("x-osr-motion-turn");
+      if (event.kind !== "primary" || !turnID || !chat) return;
+      const requestID = event.request.headers.get("x-osr-motion-request");
+      const mode = chat.mode;
+      const controls = chat.controls;
+      const {unpackTurnResponse} = await import(pathToFileURL(join(root, "src", "turn-response.mjs")).href);
+      event.response = await unpackTurnResponse(event.response, {onDecision(value) {
+        if (chats.get(chat.id) === chat && chat.latest === turnID && chat.requestID === requestID) {
+          chat.decision = {turnID, mode, controls, value};
+        }
+      }});
+    });
+    const types = ["session.text.delta", "session.inbox.cancelled", "session.execution.started",
+      "session.execution.interrupted", "session.execution.failed", "session.execution.succeeded", "session.deleted"];
+    async function watch() {
+      for await (const event of ctx.event.subscribe({ types, signal: lifetime.signal })) {
+        const chat = chats.get(event.data?.sessionID);
+        if (!chat) continue;
+        switch (event.type) {
+          case "session.text.delta":
+            if (chat.submitted && chat.firstText === null && String(event.data.delta || "").trim()) chat.firstText = Date.now();
+            break;
+          case "session.inbox.cancelled":
+            chat.excluded.add(event.data.inboxID);
+            chat.inputs.delete(event.data.inboxID);
+            await persist(chat);
+            break;
+          case "session.execution.started":
+            cancel(chat);
+            break;
+          case "session.execution.succeeded":
+            chat.ready = true;
+            chat.inputs.clear();
+            schedule(chat);
+            break;
+          case "session.deleted":
+            await forget(chat);
+            void invoke(chat.id, "close").catch(() => {});
+            break;
+          default:
+            cancel(chat);
+            for (const id of chat.inputs) chat.excluded.add(id);
+            chat.inputs.clear();
+            await persist(chat);
+        }
+      }
+    }
+    void watch().catch(error => { if (!lifetime.signal.aborted) console.error("Motion lab events:", error.message); });
+    async function execute({ sessionID: id, prompt }) {
+      const input = prompt.text.trim();
+      const tokens = input ? input.split(/\s+/) : [];
+      const tell = (description, text = description) => ctx.session.synthetic({ sessionID: id, description, text, resume: false });
+      if (input === "--help" || input === "-h") {
+        await tell("动作模拟器用法", "V11 · /osr-motion-lab 打开预览。--semantic 跟随语义，--free 自由选择，--l0-only 仅 L0，--all 开放全部轴。--demo 显示示例，--stop 暂停，--status 查看状态，--close 关闭预览服务。");
+        return;
+      }
+      const chat = chats.get(id);
+      if (input === "--close") {
+        await forget(chat);
+        await invoke(id, "close");
+        await tell("动作模拟器已关闭");
+        return;
+      }
+      const current = await invoke(id, "status");
+      if (input === "--status") {
+        if (!current.active) { await forget(chat); await tell("本聊天的模拟器未启动"); return; }
+        const timing = chat?.timing;
+        if (timing && current.stream_id && chat.timingStream === current.stream_id && Number.isFinite(current.first_frame_at)) {
+          timing.first_frame_ms = Math.round(current.first_frame_at * 1000 - timing.completed_reply_at_ms);
+        }
+        const values = [["发送到首字", timing?.submitted_to_text_ms], ["回复完成到首段", timing?.first_segment_ms],
+          ["回复完成到模拟首帧", timing?.first_frame_ms], ["回复完成到规划完成", timing?.planner_done_ms]];
+        const details = values.filter(([, ms]) => Number.isFinite(ms)).map(([name, ms]) => name + " " + (ms / 1000).toFixed(2) + " 秒");
+        const decision = chat?.lastDecision;
+        if (decision) {
+          const choices = {follow: "采纳", partial: "部分采纳", independent: "另选", keep: "维持"};
+          details.push("前台决定 " + choices[decision.choice] + " (" + decision.operation + ")");
+          if (["partial", "independent"].includes(decision.choice) && decision.instruction) details.push("采用意图 " + decision.instruction);
+        }
+        if (chat?.error) details.push(chat.error);
+        await tell("动作模拟器状态", [current.host_version >= 6 ? "V11" : "旧版预览", current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "全部模块",
+          current.measurement?.active ? "手动测量中" : current.cycling ? "各模块循环中" : current.phase,
+          ...details, current.url].filter(Boolean).join(" · "));
+        return;
+      }
+      if (input === "--stop") {
+        if (chat) { cancel(chat); chat.latest = null; }
+        if (current.active) await invoke(id, "stop");
+        await tell("模拟动作已暂停");
+        return;
+      }
+      if (tokens.some(t => !["--free", "--semantic", "--l0-only", "--all", "--demo"].includes(t))
+          || (tokens.includes("--free") && tokens.includes("--semantic"))
+          || (tokens.includes("--all") && tokens.includes("--l0-only"))) {
+        throw new Error("模拟器选项无效，请查看 /osr-motion-lab --help。");
+      }
+      if (await liveInChat(id)) throw new Error("当前聊天连接着设备。请在新的 OpenCode 聊天中输入 /osr-motion-lab 打开模拟器。");
+      let state = current;
+      if (!current.active || current.host_version < 6 || !tokens.length) {
+        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open"]);
+      }
+      if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab，即可沿用当前窗口切到 V11。");
+      if (!chats.has(id) || !current.active) {
+        cancel(chat);
+        const previous = transcript(await ctx.session.context({ sessionID: id }));
+        // An empty local request loads the model while the user opens the preview.
+        const recentModel = previous.findLast(message => message.model)?.model;
+        const model = plannerModel(recentModel);
+        if (model) void fetch(plannerURL, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, messages: [], stream: false }),
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(90000)]),
+        }).then(reply => reply.arrayBuffer()).catch(() => {});
+        const attached = create(id, { checkpoint: previous.at(-1)?.id || "" });
+        attached.previewURL = state.url;
+        await persist(attached);
+      }
+      const config = {};
+      if (tokens.includes("--free")) config.mode = "free";
+      if (tokens.includes("--semantic")) config.mode = "semantic";
+      if (tokens.includes("--l0-only")) config.l0_only = true;
+      if (tokens.includes("--all")) config.l0_only = false;
+      if (Object.keys(config).length || tokens.includes("--demo")) {
+        const attached = chats.get(id);
+        cancel(attached);
+        attached.latest = null;
+        if (Object.keys(config).length) state = await invoke(id, "config", config);
+        if (tokens.includes("--demo")) state = await invoke(id, "demo");
+      }
+      await tell("动作模拟器已连接", [
+        "V11", state.mode === "free" ? "自由选择" : "跟随语义", state.l0_only ? "仅 L0" : "全部模块",
+        state.url, "可在此聊天直接发送下一句话。",
+      ].filter(Boolean).join(" · "));
+    }
+    await ctx.command.transform(editor => editor.add({ name: commandName, description: "打开六轴动作模拟器", async execute(input) {
+      const id = input.sessionID;
+      const pending = Promise.resolve(commands.get(id)).catch(() => {}).then(() => execute(input));
+      commands.set(id, pending);
+      try { await pending; } finally { if (commands.get(id) === pending) commands.delete(id); }
+    } }));
+    return () => {
+      lifetime.abort();
+      for (const chat of chats.values()) cancel(chat);
+    };
+  },
+};
