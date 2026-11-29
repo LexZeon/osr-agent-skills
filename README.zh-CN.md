@@ -6,7 +6,7 @@
 这是一组用于具身智能研究的 OpenCode 技能。Agent 会根据你说的话和聊天氛围，自主选择动作，让机械设备“跳舞”。接上真机，它可以通过 USB 控制 OSR 设备上下运动；打开模拟器，还可以看它怎样同时安排平移、倾斜和扭转。
 
 <p align="center"><a href="#quick-start-zh"><b>开始使用</b></a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
-<p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，左侧是 OpenCode 对话，旁边是实时六轴模拟器和动作轨迹" width="720"></a></p>
+<p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
 
 <a id="quick-start-zh"></a>
 ## 🚀 第一次使用

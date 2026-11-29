@@ -8,7 +8,7 @@ From the repository root, install the serial dependency into the Python interpre
 python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
 ```
 
-Open this repository in the OpenCode v2.2.5. Type `/osr-love-bridge-v4` in a chat, then describe the motion. If you use a virtual environment, set `OSR_LAB_PYTHON` to its Python executable before starting OpenCode. The planner uses the chat's local model or the Ollama model named by `OSR_LAB_PLANNER_MODEL`. Its default endpoint is `http://127.0.0.1:11434/api/chat`. Set `OSR_LAB_PLANNER_URL` to use another loopback endpoint.
+Open this repository in OpenCode v2.2.5. Type `/osr-love-bridge-v4` in a chat, then describe the motion. If you use a virtual environment, set `OSR_LAB_PYTHON` to its Python executable before starting OpenCode. The planner uses the chat's local model or the Ollama model named by `OSR_LAB_PLANNER_MODEL`. Its default endpoint is `http://127.0.0.1:11434/api/chat`. Set `OSR_LAB_PLANNER_URL` to use another loopback endpoint.
 
 | Command | Behavior |
 | --- | --- |

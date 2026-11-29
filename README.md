@@ -6,7 +6,7 @@
 These OpenCode skills let an agent use the meaning and mood of a conversation to make a mechanical device “dance.” They are tools for embodied AI research. The live bridge drives a real OSR device up and down over USB. The simulator lets you see what the agent would do with six axes, including tilt and twist.
 
 <p align="center"><a href="#quick-start"><b>Get started</b></a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the English demo · 2:47</b></a></p>
-<p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch an OpenCode conversation alongside the live SR6 simulator and motion traces" width="720"></a></p>
+<p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch the chat alongside the live SR6 simulator and its motion traces" width="720"></a></p>
 
 <a id="quick-start"></a>
 ## 🚀 Try it in OpenCode
