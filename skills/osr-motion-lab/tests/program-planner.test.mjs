@@ -13,17 +13,17 @@ const initial = () => Object.fromEntries(Object.keys(settings).map(name => [name
 const tracks = () => Object.fromEntries(Object.entries(initial()).map(([name, preset]) => [name, [preset]]));
 const cycle = first => ({ first: { action: "cycle", tracks: first }, more: [] });
 
-function packet(content, done = false) {
-  return new TextEncoder().encode(JSON.stringify({ message: { content }, done }) + "\n");
+function packet(content, done = false, thinking) {
+  return new TextEncoder().encode(JSON.stringify({ message: { content, thinking }, done }) + "\n");
 }
 
 function fixture({ choice = "follow", operation = "cycle", scope = "current", instruction = "",
-  userText = "Continue", spokenIntent, model = "test-model", current = { l0_only: false }, result, retryResult, onRequest, onEmit, stream }) {
+  userText = "Continue", spokenIntent, model = "test-model", current = { l0_only: false }, result, retryResult, onRequest, onEmit, stream, thinking }) {
   const requests = [], records = [];
   const abort = new AbortController();
   const run = () => planProgram({
     decision: { choice, operation, scope, instruction }, userText, spokenIntent, current,
-    model, signal: abort.signal, plannerURL: "http://localhost/unused",
+    model, signal: abort.signal, plannerURL: "http://localhost/unused", thinking,
     emit: async item => { records.push(item); await onEmit?.(item); },
     fetchImpl: async (_url, init) => {
       requests.push(JSON.parse(init.body));
@@ -41,6 +41,32 @@ function fixture({ choice = "follow", operation = "cycle", scope = "current", in
   });
   return { run, requests, records, abort };
 }
+
+test("thinking is opt-in for the planner; reasoning chunks are never motion records", async () => {
+  const result = cycle(initial());
+  const reasoning = JSON.stringify(cycle({...initial(), twist: slot("twist", {hz: 4})}));
+  for (const thinking of [undefined, false, true]) {
+    const stream = new ReadableStream({ start(controller) {
+      controller.enqueue(packet("", false, reasoning));
+      controller.enqueue(packet(JSON.stringify(result), true));
+      controller.close();
+    }});
+    const f = fixture({stream, thinking});
+    await f.run();
+    assert.equal(f.requests[0].think, thinking === true);
+    assert.equal(f.requests[0].options.num_predict, thinking ? 16384 : 8192);
+    assert.deepEqual(f.records, [{action: "cycle", tracks: tracks()}]);
+  }
+});
+
+test("a thinking turn keeps its setting across a correction retry", async () => {
+  const invalid = cycle({...initial(), twist: slot("twist", {hz: 4})});
+  const f = fixture({thinking: true, result: invalid, retryResult: cycle(initial())});
+  await f.run();
+  assert.ok(f.requests.every(request => request.think));
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(f.records, [{action: "cycle", tracks: tracks()}]);
+});
 
 test("a rejected initial rate can be corrected once without changing the selected controls", async () => {
   const invalid = cycle({...initial(), twist: slot("twist", {hz: 4})});

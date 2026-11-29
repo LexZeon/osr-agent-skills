@@ -627,7 +627,7 @@ async function readStream(response, plan, signal, emit) {
   assert(ended, "Planner stream ended before completion");
 }
 
-export async function planProgram({ decision, current, userText, spokenIntent, model, signal, emit, plannerURL, fetchImpl = fetch }) {
+export async function planProgram({ decision, current, userText, spokenIntent, model, signal, emit, plannerURL, thinking = false, fetchImpl = fetch }) {
   signal.throwIfAborted();
   const { choice: stance, operation, scope } = decision;
   assert(["follow", "partial", "independent", "keep"].includes(stance) &&
@@ -672,14 +672,14 @@ export async function planProgram({ decision, current, userText, spokenIntent, m
     " Implement the selected instruction and preserve any fields it declines to change. If public_reply is supplied, honor its commitments within the instruction. Explicit instruction values take precedence. Frequencies and residence times have separate units. Where a value has an explicit unit, copy its exact unit-bearing text into the corresponding field if the schema permits it. A shared stroke frequency applies to both legs unless a direction is specified. Use numeric values for unspecified fields." },
     { role: "user", content: JSON.stringify(state) }];
   assert(typeof model === "string" && model.trim(), "Select a local model in OpenCode or set OSR_LAB_PLANNER_MODEL.");
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(thinking ? 240000 : 90000)]);
   let submitted = false;
   for (let attempt = 0; ; attempt++) {
     timeout.throwIfAborted();
     const response = await fetchImpl(plannerURL, {
       method: "POST", redirect: "error", signal: timeout, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: requests, think: false, stream: true, format: plan.schema,
-        options: { temperature: 0, num_predict: 8192 } }),
+      body: JSON.stringify({ model, messages: requests, think: thinking === true, stream: true, format: plan.schema,
+        options: { temperature: 0, num_predict: thinking ? 16384 : 8192 } }),
     });
     if (!response.ok) throw new Error("Planner request failed (HTTP " + response.status + ")");
     try {

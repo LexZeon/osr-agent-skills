@@ -130,14 +130,21 @@ function responseInit(response) {
   return { status: response.status, statusText: response.statusText, headers };
 }
 
-function publicMessage(message, content) {
+function publicMessage(message, content, thinking) {
   const result = {};
   if (typeof message?.role === "string") result.role = message.role;
   if (content) result.content = content;
+  // A provider's reasoning trace is independent of the structured reply.
+  // Never interpret it as an operational decision, even when displayed.
+  if (thinking) {
+    for (const name of ["reasoning_content", "reasoning"]) {
+      if (typeof message?.[name] === "string" && message[name]) result[name] = message[name];
+    }
+  }
   return result;
 }
 
-function stream(body, { onDecision, onText }) {
+function stream(body, { onDecision, onText, thinking }) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const encoder = new TextEncoder();
   const turn = new Turn();
@@ -185,7 +192,7 @@ function stream(body, { onDecision, onText }) {
         added += turn.finish();
         stopped = true;
       }
-      choice.delta = publicMessage(original, added);
+      choice.delta = publicMessage(original, added, thinking);
       if (added) onText?.(added);
     }
     return [...metadata, "data: " + JSON.stringify(packet)].join("\n");
@@ -227,7 +234,7 @@ export async function unpackTurnResponse(response, callbacks = {}) {
     const turn = new Turn();
     turn.append(typeof choice.message?.content === "string" ? choice.message.content : "");
     turn.finish();
-    choice.message = publicMessage(choice.message, turn.visible);
+    choice.message = publicMessage(choice.message, turn.visible, callbacks.thinking);
     delete choice.logprobs;
     packet.choices = [choice];
     callbacks.onText?.(turn.visible);

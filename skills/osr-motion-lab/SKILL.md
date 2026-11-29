@@ -41,6 +41,8 @@ Every frame applies `0.5 + (base_position - 0.5) × gain`, using the current bas
 
 ## Playback and controls
 
+The OpenCode adapter also accepts `/osr-think on`, `/osr-think off` and `/osr-think` (status). The per-chat preference applies to the next reply and motion-planning turn. It leaves existing playback running. Thinking defaults to off.
+
 Each module can cycle through 1 to 16 presets on its own clock. A preset's `duration_s` is its residence time in seconds, from 0.025 to 86400. Playback can start as soon as all four modules have their first preset. Additional presets can arrive during playback. When the user requests timed playback, run the requested stages and hold the final position. A partial edit preserves the other settings and playback progress.
 
 - In `--semantic` mode, follow the user's intent. Keep the current program for ordinary conversation or questions about its state.

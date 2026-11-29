@@ -64,6 +64,10 @@ You need a Windows PC, an OSR controller with T-Code v0.3 or v0.4 firmware, and 
 | `/osr-motion-lab --free` | The agent can follow, adapt, choose another motion or keep its current one. |
 | `/osr-motion-lab --l0-only` · `--all` | Use just the vertical axis in the preview, or enable all six axes. |
 | `/osr-motion-lab --stop` | Pause the preview and hold its current pose. |
+| `/osr-think on` · `/osr-think off` | Enable thinking or return to fast mode for the next reply and motion plan. |
+| `/osr-think` | Show the thinking preference for the current chat. |
+
+Thinking is off by default. This preference is saved separately for each chat and works with both the simulator and the live L0 bridge. Switching it leaves the current motion running. Thinking requires a compatible local model and can increase response and planning time. Models that always reason may still use a minimal thinking level in fast mode.
 
 The live bridge drives **one axis (L0)**. The demonstrations show the **six-axis simulator**. In the simulator, stroke, translation, tilt and twist can each loop at their own pace. For instance, you can ask for a wider up-and-down motion while keeping the tilt you already like. Both chat modes respect an explicit stop and the selected axes.
 

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { configureThinking, readThinking } from "../../../osr-motion-lab/src/thinking.mjs";
 
 const run = promisify(execFile);
 const launchFields = new Set(["--mm-total", "--min-limit", "--max-limit", "--max-delta", "--idle-timeout", "--speed-override"]);
@@ -168,14 +169,14 @@ function recordReader(emit) {
   };
 }
 
-async function planReply(plannerURL, data, model, signal, emit, done) {
+export async function planReply(plannerURL, data, model, signal, emit, done, thinking = false) {
   if (!model) throw new Error("Set OSR_LAB_PLANNER_MODEL to an installed Ollama model when using a non-local chat model.");
   const response = await fetch(plannerURL, {
     method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(thinking ? 240000 : 90000)]),
     body: JSON.stringify({
-      model, stream: true, think: false, format: responseSchema,
-      options: { temperature: 0, num_predict: 1500 },
+      model, stream: true, think: thinking, format: responseSchema,
+      options: { temperature: 0, num_predict: thinking ? 8192 : 1500 },
       messages: [{ role: "system", content: planningInstructions }, { role: "user", content: JSON.stringify(data) }],
     }),
   });
@@ -237,7 +238,7 @@ export default {
 
     function create(id, record) {
       const chat = { id, checkpoint: record?.checkpoint || "", latest: null, ready: false, job: null, error: null, dispatch: null,
-        stamp: 0, excluded: new Set(record?.excluded), inputs: new Set() };
+        stamp: 0, excluded: new Set(record?.excluded), inputs: new Set(), thinking: Promise.resolve(false) };
       chats.set(id, chat);
       return chat;
     }
@@ -264,6 +265,7 @@ export default {
     async function processReply(chat, job) {
       const signal = job.signal;
       const latest = chat.latest;
+      const thinking = await chat.thinking;
       // A newer turn may arrive while a previous command is already crossing the pipe.
       // Observe its acknowledgement and checkpoint before compiling the new transcript.
       await chat.dispatch?.catch(() => {});
@@ -361,7 +363,7 @@ export default {
         try {
           const model = process.env.OSR_LAB_PLANNER_MODEL?.trim() || (final.model?.providerID === "local" ? final.model.id : undefined);
           await planReply(plannerURL, { priorContext, unresolved, controller: current }, model, signal, receive,
-            () => { timing.reply_to_planner_done_ms = elapsed(); });
+            () => { timing.reply_to_planner_done_ms = elapsed(); }, thinking);
           if (!terminal) throw new Error("动作计划缺少结束记录。");
           if (terminal === "end") {
             enqueue(supportsStream ? envelope("end", steps.length, { on_complete: ending })
@@ -416,23 +418,27 @@ export default {
       }
     }
 
-    await ctx.session.hook("prompt", ({ sessionID, messageID, prompt }) => {
+    await ctx.session.hook("prompt", async ({ sessionID, messageID, prompt }) => {
       suspendPlanning();
       const chat = chats.get(sessionID);
       if (chat) {
         chat.latest = messageID;
+        chat.thinking = readThinking(sessionID);
         chat.inputs.add(messageID);
         chat.ready = false;
+        await chat.thinking;
       }
     });
     // Ollama's OpenAI-compatible endpoint supports per-request thinking control.
     await ctx.session.hook("http.request", async event => {
-      if (event.kind !== "primary" || !chats.has(event.sessionID) || event.model?.providerID !== "local") return;
+      const chat = chats.get(event.sessionID);
+      if (event.kind !== "primary" || !chat || event.model?.providerID !== "local") return;
       const url = new URL(event.request.url);
       if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) || !url.pathname.endsWith("/chat/completions")) return;
-      const body = await event.request.clone().json();
-      body.reasoning_effort = "none";
-      if (body.reasoning) body.reasoning = { ...body.reasoning, effort: "none" };
+      const latest = chat.latest;
+      const [body, thinking] = await Promise.all([event.request.clone().json(), chat.thinking]);
+      if (chat.latest !== latest || chats.get(event.sessionID) !== chat) return;
+      configureThinking(body, thinking);
       const headers = new Headers(event.request.headers);
       headers.delete("content-length");
       event.request = new Request(event.request, { headers, body: JSON.stringify(body) });

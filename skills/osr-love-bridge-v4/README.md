@@ -19,6 +19,11 @@ python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
 | `/osr-love-bridge-v4 --status` | Report the connected port, active stage and last commanded position. |
 | `/osr-love-bridge-v4 --stop` | Finish the in-flight interval, return to neutral if motion started, then release the port. |
 | `/osr-love-bridge-v4 --port SIM` | Exercise the same L0 queue with a software serial sink. |
+| `/osr-think on` | Enable model reasoning for the next chat reply and background plan. |
+| `/osr-think off` | Return to the default fast, non-thinking mode. |
+| `/osr-think` | Show the chat's current reasoning setting. |
+
+The reasoning setting is saved for the current chat. Switching it leaves the current controller program running; it applies to the next turn.
 
 Automatic detection prefers a named controller. With no named controller it selects a single USB serial candidate. It asks for an explicit port if the candidates are ambiguous. The firmware must answer a version query before the bridge accepts physical motion.
 

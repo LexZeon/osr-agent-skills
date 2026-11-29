@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import adapter, { applyFollowEnding } from "../.opencode/plugins/osr-motion-lab.js";
+import { writeThinking } from "../src/thinking.mjs";
 
 test("follow playback uses a whole-program ending grounded in the current message", () => {
   const decision = {choice: "follow", scope: "current", operation: "once", instruction: ""};
@@ -34,6 +38,14 @@ test("the planner endpoint must stay on loopback", async t => {
 });
 
 async function fixture(t) {
+  const previous = process.env.LOCALAPPDATA;
+  const temporaryProfile = await mkdtemp(join(tmpdir(), "osr-think-adapter-"));
+  process.env.LOCALAPPDATA = temporaryProfile;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    await rm(temporaryProfile, {recursive: true, force: true});
+  });
   const hooks = new Map();
   const dispose = await adapter.setup({
     storage: {scan: async () => ({entries: [{key: "lab/simulator", value: {}}]})},
@@ -76,6 +88,48 @@ test("another conversation or provider keeps its original request", async t => {
     await hooks.get("http.request")(event);
     assert.equal(event.request, original);
   }
+});
+
+test("thinking is sampled once per turn and remains attached through the reply", async t => {
+  const hooks = await fixture(t);
+  await writeThinking("simulator", true);
+  let event = request("simulator");
+  await hooks.get("http.request")(event);
+  assert.equal((await event.request.json()).reasoning_effort, "none");
+  assert.equal(event.request.headers.get("x-osr-motion-thinking"), "0");
+
+  await hooks.get("prompt")({sessionID: "simulator", messageID: "turn-2"});
+  await writeThinking("simulator", false);
+  event = request("simulator");
+  event.request = new Request(event.request, {body: JSON.stringify({
+    messages: [{role: "user", content: "Continue."}],
+    stop: ["custom", "\n<think>"], reasoning: {effort: "none"},
+  })});
+  await hooks.get("http.request")(event);
+  const body = await event.request.json();
+  assert.equal(body.reasoning_effort, "medium");
+  assert.equal(body.reasoning.effort, "medium");
+  assert.ok(body.stop.includes("custom") && body.stop.includes("<execute"));
+  assert.ok(!body.stop.includes("\n<think>"));
+  assert.equal(event.request.headers.get("x-osr-motion-thinking"), "1");
+
+  event.response = new Response(JSON.stringify({choices: [{
+    index: 0, finish_reason: "stop", message: {
+      role: "assistant", reasoning: "The current motion continues.",
+      content: JSON.stringify({reply: "Continuing.", intent: "keep", scope: "current"}),
+    },
+  }]}), {headers: {"content-type": "application/json"}});
+  await hooks.get("http.response")(event);
+  const {choices} = await event.response.json();
+  assert.equal(choices[0].message.reasoning, "The current motion continues.");
+  assert.equal(choices[0].message.content, "Continuing.");
+
+  await hooks.get("prompt")({sessionID: "simulator", messageID: "turn-3"});
+  event = request("simulator");
+  await hooks.get("http.request")(event);
+  const next = await event.request.json();
+  assert.equal(next.reasoning_effort, "none");
+  assert.ok(next.stop.includes("\n<think>"));
 });
 
 test("an explicit hold applies in free mode; protecting the other fields still allows editing", async t => {

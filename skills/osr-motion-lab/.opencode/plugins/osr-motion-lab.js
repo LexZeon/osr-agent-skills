@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
@@ -300,7 +301,8 @@ export default {
         try {
           const {planProgram} = await import(pathToFileURL(join(root, "src", "program-planner.mjs")).href);
           await planProgram({decision, current, userText, spokenIntent: final.text,
-            model: plannerModel(final.model) || chat.requestModel, signal, emit: receive, plannerURL});
+            model: plannerModel(final.model) || chat.requestModel, signal, emit: receive, plannerURL,
+            thinking: selected.thinking});
           timing.planner_done_ms = Date.now() - completed;
           // The final transport packet certifies the complete movement array.
           if (!terminal && (trackLengths || steps)) terminal = "end";
@@ -346,7 +348,7 @@ export default {
         schedule(chat);
       });
     }
-    await ctx.session.hook("prompt", ({ sessionID, messageID }) => {
+    await ctx.session.hook("prompt", async ({ sessionID, messageID }) => {
       const chat = chats.get(sessionID);
       if (!chat) return;
       cancel(chat);
@@ -359,10 +361,12 @@ export default {
       chat.requestID = null;
       chat.lastDecision = null;
       chat.replyContext = "";
+      chat.thinking = readThinking(sessionID);
       chat.timingStream = null;
       chat.timing = null;
       chat.error = "";
       chat.inputs.add(messageID);
+      await chat.thinking;
     });
     function setControls(chat, state) {
       const profile = state.phase === "playing" ? state.current_segment?.l0 : null;
@@ -418,8 +422,8 @@ export default {
       const url = new URL(event.request.url);
       if (!loopbackHosts.includes(url.hostname) || !url.pathname.endsWith("/chat/completions")) return;
       const turnID = chat.latest;
-      const [body, current] = await Promise.all([event.request.clone().json(),
-        chat.previewURL ? readPreview(chat) : null]);
+      const [body, current, thinking] = await Promise.all([event.request.clone().json(),
+        chat.previewURL ? readPreview(chat) : null, chat.thinking]);
       if (current && !current.active) return;
       if (current && chat.latest === turnID) setControls(chat, current);
       if (chat.latest !== turnID) return;
@@ -442,13 +446,12 @@ export default {
         if (typeof user.content === "string") user.content = note + user.content;
         else if (Array.isArray(user.content)) user.content.unshift({type: "text", text: note});
       }
-      body.reasoning_effort = "none";
       delete body.tools;
       delete body.tool_choice;
       delete body.parallel_tool_calls;
       const stops = typeof body.stop === "string" ? [body.stop] : body.stop || [];
-      body.stop = [...new Set([...stops, "<execute", "<tool_call", "<function_call", "\n<think>"])];
-      if (body.reasoning) body.reasoning = { ...body.reasoning, effort: "none" };
+      body.stop = [...new Set([...stops, "<execute", "<tool_call", "<function_call>"])];
+      configureThinking(body, thinking);
       const headers = new Headers(event.request.headers);
       body.response_format = structuredClone(turnFormat);
       const original = chat.userText || userText;
@@ -469,6 +472,7 @@ export default {
       chat.decision = null;
       headers.set("x-osr-motion-turn", turnID);
       headers.set("x-osr-motion-request", chat.requestID);
+      headers.set("x-osr-motion-thinking", thinking ? "1" : "0");
       headers.delete("content-length");
       event.request = new Request(event.request, { headers, body: JSON.stringify(body) });
     });
@@ -477,12 +481,13 @@ export default {
       const turnID = event.request.headers.get("x-osr-motion-turn");
       if (event.kind !== "primary" || !turnID || !chat) return;
       const requestID = event.request.headers.get("x-osr-motion-request");
+      const thinking = event.request.headers.get("x-osr-motion-thinking") === "1";
       const mode = chat.mode;
       const controls = chat.controls;
       const {unpackTurnResponse} = await import(pathToFileURL(join(root, "src", "turn-response.mjs")).href);
-      event.response = await unpackTurnResponse(event.response, {onDecision(value) {
+      event.response = await unpackTurnResponse(event.response, {thinking, onDecision(value) {
         if (chats.get(chat.id) === chat && chat.latest === turnID && chat.requestID === requestID) {
-          chat.decision = {turnID, mode, controls, value};
+          chat.decision = {turnID, mode, controls, value, thinking};
         }
       }});
     });

@@ -97,6 +97,36 @@ test("handles localized plain text and preserves a decimal split across events",
   }
 });
 
+test("opt-in thinking is visible independently of the reply and operational decision", async () => {
+  const thought = '{"intent":"stop","scope":"only_L0","reply":"Private reasoning"}';
+  const answer = JSON.stringify({reply: "I will continue.", intent: "keep", scope: "current"});
+  const records = [
+    packet("", null, {role: "assistant", reasoning_content: thought, tool_calls: [{id: "private"}]}),
+    packet("", null, {reasoning: "Other trace"}),
+    packet(answer, "stop"),
+    "[DONE]",
+  ];
+  for (const thinking of [false, true]) {
+    const decisions = [], visible = [];
+    const result = await request(records.map(item => event(item)).join(""), {
+      thinking, onDecision: item => decisions.push(item), onText: item => visible.push(item),
+    });
+    assert.equal(joined(result), "I will continue.");
+    const decoded = packets(result);
+    assert.equal(decoded[0].choices[0].delta.reasoning_content, thinking ? thought : undefined);
+    assert.equal(decoded[1].choices[0].delta.reasoning, thinking ? "Other trace" : undefined);
+    assert.equal(decoded[0].choices[0].delta.tool_calls, undefined);
+    assert.deepEqual(visible, ["I will continue."]);
+    assert.deepEqual(decisions, [{choice: "keep", operation: "keep", scope: "current", instruction: ""}]);
+  }
+  const response = await unpackTurnResponse(new Response(JSON.stringify({choices: [{
+    index: 0, finish_reason: "stop", message: {role: "assistant", content: answer, reasoning_content: thought},
+  }]}), {headers: json}), {thinking: true});
+  const {choices} = await response.json();
+  assert.equal(choices[0].message.content, "I will continue.");
+  assert.equal(choices[0].message.reasoning_content, thought);
+});
+
 test("non-stream JSON preserves conversation text on keep and removes private metadata", async () => {
   const keep = { ...decision, operation: "keep", choice: "keep", instruction: "" };
   const reply = "Ça continue. Tu veux les détails ?";
