@@ -44,9 +44,21 @@ function scopeForReadout(text, holding) {
   }
   return "current";
 }
+// The model identifies the user's ending in their own language. Preset timing
+// belongs to the planner and cannot supply a whole-program ending here.
+export function applyFollowEnding(value, userText) {
+  const { ending, ...decision } = value;
+  if (!["cycle", "once"].includes(decision.operation)) return decision;
+  if (typeof ending !== "string") throw new Error("The model did not specify the playback boundary.");
+  const quote = ending.trim();
+  if (quote && !userText.normalize("NFC").includes(quote.normalize("NFC"))) {
+    throw new Error("The playback ending could not be verified against the request.");
+  }
+  return {...decision, operation: quote ? "once" : "cycle"};
+}
 const modePolicy = {
-  free: "Current mode: FREE CHOICE. Decide personally whether to follow, partially adopt, choose a different motion, or keep the current program. Your visible answer expresses your choice. For a motion select its actual operation: follow_cycle, partial_cycle or independent_cycle for loops; use the corresponding _edit for changing a loop or _once for timed stages. Use keep when you decide to keep the whole current program.",
-  semantic: "Current mode: FOLLOW (semantic). For a continuous motion request choose follow_cycle. For a parameter change in a playing loop choose follow_edit. For timed stages choose follow_once. If the reply agrees to start or change any motion, select that action. Use keep for a question or conversation that leaves motion as it is.",
+  free: "Current mode: FREE CHOICE. Decide whether to follow, partially adopt, choose another motion, or keep the current program. Your visible answer expresses your choice. A repeating motion you choose plays across chat turns until replaced or stopped. Each preset duration controls when that module loops or switches. Use the matching _cycle for ongoing movement, _edit for changes to a loop, or _once when you choose a finite ending.",
+  semantic: "Current mode: FOLLOW. Start motion with follow_cycle by default; it plays across chat turns until replaced or stopped. After reply, set ending to the shortest exact quote from the current user's message that explicitly limits the WHOLE program to a duration, count, final hold or ending event. When there is no such wording use the empty string. Timing a preset, ramp, or repeating interval is internal to the loop; leave ending empty. Do not invent an ending. For an empty ending choose follow_cycle to start, or follow_edit to change a loop. For a stated ending choose follow_once. Use keep for questions and stop for immediate stops.",
 };
 const decisionGuide = [
   "Speak to the user of this motion simulator. Decide what you want to do. Write reply first, then label exactly what that reply chose in intent, then set scope.",
@@ -200,7 +212,8 @@ export default {
       if (!selected || selected.turnID !== latest) throw new Error("本轮没有收到完整的前台决定。");
       if (current.mode !== selected.mode || current.control_revision !== selected.controls) return;
       const userText = messages.findLast(m => m.role === "user" && m.id === latest).text;
-      chat.lastDecision = selected.value;
+      const decision = selected.mode === "semantic" ? applyFollowEnding(selected.value, userText) : selected.value;
+      chat.lastDecision = decision;
       const send = await previewWriter(chat);
       const writePreview = (action, payload) => send(action, {...payload, expected_controls: selected.controls});
       const completed = history.findLast(m => m.id === final.id).time.completed;
@@ -286,7 +299,7 @@ export default {
       async function transact() {
         try {
           const {planProgram} = await import(pathToFileURL(join(root, "src", "program-planner.mjs")).href);
-          await planProgram({decision: selected.value, current, userText, spokenIntent: final.text,
+          await planProgram({decision, current, userText, spokenIntent: final.text,
             model: plannerModel(final.model) || chat.requestModel, signal, emit: receive, plannerURL});
           timing.planner_done_ms = Date.now() - completed;
           // The final transport packet certifies the complete movement array.
@@ -438,11 +451,14 @@ export default {
       if (body.reasoning) body.reasoning = { ...body.reasoning, effort: "none" };
       const headers = new Headers(event.request.headers);
       body.response_format = structuredClone(turnFormat);
+      const original = chat.userText || userText;
       if (chat.mode === "semantic") {
         body.temperature = 0;
-        body.response_format.json_schema.schema.properties.intent = values(...semanticIntents);
+        const schema = body.response_format.json_schema.schema;
+        schema.properties = {reply: schema.properties.reply, ending: {type: "string"},
+          intent: values(...semanticIntents), scope: schema.properties.scope};
+        schema.required = Object.keys(schema.properties);
       }
-      const original = chat.userText || userText;
       const holding = chat.keepExplicit || requestsUnchangedPlayback(original);
       const readoutScope = chat.manual ? "current" : scopeForReadout(original, holding);
       if (readoutScope) body.response_format.json_schema.schema.properties.scope = values(readoutScope);

@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import adapter from "../.opencode/plugins/osr-motion-lab.js";
+import adapter, { applyFollowEnding } from "../.opencode/plugins/osr-motion-lab.js";
+
+test("follow playback uses a whole-program ending grounded in the current message", () => {
+  const decision = {choice: "follow", scope: "current", operation: "once", instruction: ""};
+  for (const text of ["dance!", "jump", "跳舞吧", "每档4秒", "每3秒换", "Use a 4-second preset and repeat"]) {
+    assert.equal(applyFollowEnding({...decision, ending: ""}, text).operation, "cycle", text);
+  }
+  for (const [text, ending] of [
+    ["先做A三秒，再做B两秒然后停", "然后停"], ["做三秒钟X", "三秒钟"], ["重复3次后结束", "3次"],
+    ["solo tres segundos", "tres segundos"], ["twenty seconds", "twenty seconds"],
+    ["Play until the song ends", "until the song ends"], ["just once", "once"],
+  ]) {
+    assert.equal(applyFollowEnding({...decision, operation: "cycle", ending}, text).operation, "once", text);
+  }
+  assert.throws(() => applyFollowEnding({...decision, ending: "five seconds"}, "one minute"), /verified/);
+  assert.throws(() => applyFollowEnding(decision, "one minute"), /boundary/);
+  for (const operation of ["keep", "stop", "edit"]) {
+    assert.equal(applyFollowEnding({...decision, operation, ending: ""}, "current").operation, operation);
+  }
+});
 
 test("the planner endpoint must stay on loopback", async t => {
   const previous = process.env.OSR_LAB_PLANNER_URL;

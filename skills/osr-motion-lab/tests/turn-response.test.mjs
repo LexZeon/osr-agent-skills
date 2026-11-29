@@ -169,6 +169,16 @@ test("all compact choices decode to the existing backend contract, with early vi
   }
 });
 
+test("semantic ending evidence reaches the executor and stays out of the public reply", async () => {
+  const content = JSON.stringify({reply: "Claro.", ending: "tres segundos", intent: "follow_once", scope: "current"});
+  const wire = [packet(content), packet(undefined, "stop"), "[DONE]"].map(p => event(p)).join("");
+  const decisions = [];
+  const output = await request(wire, {onDecision: d => decisions.push(d)});
+  assert.equal(joined(output), "Claro.");
+  assert.equal(decisions[0].ending, "tres segundos");
+  assert.ok(!output.includes("tres segundos"));
+});
+
 test("compact intent can follow the reply in a non-stream response", async () => {
   const content = JSON.stringify({ reply: "Hello. Next.", instruction: "", scope: "current", intent: "keep" });
   const packet = { choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] };

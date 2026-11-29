@@ -2,7 +2,7 @@
 const maxInput = 32768;
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const stringLiteral = String.raw`"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"`;
-const field = String.raw`"(?:intent|choice|operation|scope|instruction)"\s*:\s*${stringLiteral}`;
+const field = String.raw`"(?:intent|choice|operation|scope|instruction|ending)"\s*:\s*${stringLiteral}`;
 const prefix = new RegExp(String.raw`^\s*\{\s*(?:${field}\s*,\s*){0,4}"reply"\s*:\s*"`);
 const suffix = new RegExp(String.raw`^\s*(?:,\s*${field}\s*){0,4}\}\s*$`);
 const fields = new RegExp(field, "g");
@@ -20,10 +20,12 @@ function decisionOf(turn, count) {
   const { scope } = turn;
   const compact = Object.hasOwn(turn, "intent");
   const legacyInstruction = Object.hasOwn(turn, "instruction");
-  const expected = compact ? 2 + Number(legacyInstruction) : 4;
+  const hasEnding = compact && Object.hasOwn(turn, "ending");
+  const expected = compact ? 2 + Number(legacyInstruction) + Number(hasEnding) : 4;
   if (count !== expected || Object.keys(turn).length !== count + 1 ||
       !["current", "only_L0", "all_axes"].includes(scope) ||
-      (legacyInstruction && typeof turn.instruction !== "string")) {
+      (legacyInstruction && typeof turn.instruction !== "string") ||
+      (hasEnding && typeof turn.ending !== "string")) {
     throw new Error("The model returned an invalid turn decision.");
   }
   let { choice, operation } = turn;
@@ -34,7 +36,7 @@ function decisionOf(turn, count) {
       choice === "follow" && operation === "stop" ? "stop" : choice + "_" + operation;
     splitIntent(intent);
   }
-  return { choice, operation, scope, instruction: "" };
+  return { choice, operation, scope, instruction: "", ...(hasEnding ? {ending: turn.ending} : {}) };
 }
 
 class Turn {
