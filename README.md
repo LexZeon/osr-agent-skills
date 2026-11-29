@@ -1,9 +1,11 @@
 <p align="right"><a href="README.zh-CN.md"><kbd>　简体中文　→　</kbd></a></p>
-> **Adults only. This project is intended for adults. Minors are prohibited.**
+
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>Tell an AI “like gentle rain” or “more up and down.” Watch it choose how a machine should move.</strong></p>
 
 These skills let an agent use the meaning and mood of a conversation to make a mechanical device “dance.” They are tools for embodied AI research. Codex and other agents with local command access can drive the Python controllers directly. OpenCode also has ready-made slash commands. The USB bridge moves a real OSR device up and down. The simulator shows six axes, including tilt and twist.
+
+> **Adults only. This project is intended for adults. Minors are prohibited.**
 
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
 <p align="center">In Codex, ask it to load <code>osr-motion-lab</code> and open the preview. In OpenCode, type <code>/osr-motion-lab</code>.</p>
