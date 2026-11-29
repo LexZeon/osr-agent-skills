@@ -5,6 +5,8 @@ description: Drive four motion modules through the local six-axis Motion Lab pre
 
 Read the preview's current mode before deciding how to respond. Use the language the user requests, or the language of their current message. Give a brief visible reply first, then submit your decision. The preview runs in its own process, so the chat can accept the next message while motion continues. OpenCode offers the `/osr-motion-lab` adapter. In Codex and other local agents, use the Python interface below with your own motion decisions.
 
+The module descriptions define capabilities and constraints. Base the motion decision on the current conversation and the selected mode.
+
 ## Direct Python interface
 
 From this skill directory run `python src/lab.py --session ID ACTION [JSON]`. Supply one stable, unique ID per conversation. Use the same ID across turns, either the host conversation ID or a generated UUID saved by the integration. Pass each JSON payload as one argument using a JSON serializer. The simulator uses Python's standard library. Physical output requires pyserial.

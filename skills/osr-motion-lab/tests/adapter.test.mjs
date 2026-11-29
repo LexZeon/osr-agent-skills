@@ -88,6 +88,7 @@ test("the native turn keeps the configured persona, and cannot select two confli
   await hooks.get("http.request")(event);
   const body = await event.request.json();
   assert.match(body.messages[0].content, /User-configured assistant persona/);
+  assert.doesNotMatch(body.messages[0].content, /\b(?:dance|dancer|dancing|choreography|rhythm|storm|gentle rain)\b|跳舞|舞蹈|舞姿|灯柱舞蹈|风暴|细雨/iu);
   assert.equal(body.messages.at(-1).content, "Continue our conversation.");
   const format = body.response_format.json_schema.schema;
   assert.deepEqual(format.required, ["reply", "intent", "scope"]);

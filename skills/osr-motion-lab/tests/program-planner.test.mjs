@@ -54,6 +54,7 @@ test("thinking is opt-in for the planner; reasoning chunks are never motion reco
     const f = fixture({stream, thinking});
     await f.run();
     assert.equal(f.requests[0].think, thinking === true);
+    assert.doesNotMatch(f.requests[0].messages[0].content, /\b(?:dance|dancer|dancing|choreography|rhythm|storm|gentle rain)\b|跳舞|舞蹈|舞姿|灯柱舞蹈|风暴|细雨/iu);
     assert.equal(f.requests[0].options.num_predict, thinking ? 16384 : 8192);
     assert.deepEqual(f.records, [{action: "cycle", tracks: tracks()}]);
   }
