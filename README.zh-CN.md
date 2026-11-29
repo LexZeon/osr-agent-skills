@@ -7,6 +7,12 @@
 
 > **仅限成人。本项目旨在面向成人。未成年人禁止参与
 
+## ⚠️ 免责声明与预期用途
+
+**本项目严格仅用于教育、实验及娱乐性质的“硬件跳舞”用途。**
+
+请**切勿**将此 Agent 技能用于“让设备跳舞”以外的任何用途。对于因您部署或使用此本地技能而引发的任何非预期场景、创意“滥用”或任何物理及数字层面的后果，作者概不负责。使用风险自负！
+
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
 <p align="center">在 Codex 里说「加载 <code>osr-motion-lab</code>，打开模拟器」。在 OpenCode 里直接输入 <code>/osr-motion-lab</code>。</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
