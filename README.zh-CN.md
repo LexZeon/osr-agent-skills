@@ -3,20 +3,49 @@
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>跟 AI 说「像细雨一样轻」或「上下幅度再大一点」，看它会怎么让机器动起来。</strong></p>
 
-这是一组用于具身智能研究的 OpenCode 技能。Agent 会根据你说的话和聊天氛围，自主选择动作，让机械设备“跳舞”。接上真机，它可以通过 USB 控制 OSR 设备上下运动；打开模拟器，还可以看它怎样同时安排平移、倾斜和扭转。
+这是一组用于具身智能研究的 Agent 技能。Agent 根据你说的话和聊天氛围选动作，让机械设备“跳舞”。Codex 和其他能运行本地命令的 Agent 可以直接控制它，OpenCode 也有现成的斜杠命令。接上 USB 真机，可以控制上下运动。打开六轴模拟器，还能看它怎样安排平移、倾斜和扭转。
 
-<p align="center"><a href="#quick-start-zh"><b>开始使用</b></a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
+<p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
+<p align="center">在 Codex 里说「加载 <code>osr-motion-lab</code>，打开模拟器」。在 OpenCode 里直接输入 <code>/osr-motion-lab</code>。</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
 
 <a id="quick-start-zh"></a>
-## 🚀 第一次使用
+## 🚀 先试模拟器
 
-1. [下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压，或者克隆仓库。用 **OpenCode** 打开项目最外层，也就是能看到这份说明的文件夹。两个命令都放在这个项目里。
-2. **先看它动起来。** 装好 Python，在项目聊天里输入 `/osr-motion-lab --demo`。浏览器会打开六轴模拟器并播放内置动作。手边没有设备或还没配好模型，也能先试这一步。
-3. **换你和 AI 说话。** 选好[本地聊天模型](#local-model-zh)，输入 `/osr-motion-lab --semantic`，再发一句 **「像细雨一样轻」**。等它动起来，再说 **「上下幅度再大一点」**。AI 先回复，下一组动作编好就接上。播放期间可以继续聊天。
-4. **让真机动起来。** 在 Windows 上运行 `python -m pip install -r skills/osr-love-bridge-v4/requirements.txt`，通过 USB 接入支持 T-Code 的设备。另开一个项目聊天，输入 `/osr-love-bridge-v4`。看到识别出的 COM 口后，再说 **「小幅上下三秒，然后回中结束」**。输入 `/osr-love-bridge-v4 --stop` 即可结束控制并释放串口。
+装好 Python，[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压，然后让 Agent 打开能看到这份 README 的文件夹。
 
-### 选择谁来决定动作
+| 你在哪里聊天 | 第一步 |
+| --- | --- |
+| **Codex**，或其他能读文件、运行本地命令的 Agent | 发一句 **「读取 `skills/osr-motion-lab/SKILL.md`，打开我的模拟器，接下来由你控制。」** Agent 用自己的模型选动作，通过 Python 控制预览。 |
+| **OpenCode** | 先输入 `/osr-motion-lab --demo` 看内置动作。要跟着聊天动起来，选好[本地模型](#local-model-zh)，再输入 `/osr-motion-lab --semantic`。 |
+
+接着说 **「像细雨一样轻」**，再试试 **「上下幅度再大一点」**，看它会改哪几个动作。一组持续动作会在你聊天时循环播放，直到下一组接管或你叫停。
+
+也可以在仓库目录里直接运行下面两行。第一行打开浏览器，第二行播放内置示例。看完后，用 `python skills/osr-motion-lab/src/lab.py --session preview close` 关闭这次预览。
+
+```shell
+python skills/osr-motion-lab/src/lab.py --session preview start --open
+python skills/osr-motion-lab/src/lab.py --session preview demo
+```
+
+<a id="hardware-zh"></a>
+## 🔌 连接真机
+
+准备一台 Windows 电脑、装有 T-Code v0.3 或 v0.4 固件的 OSR 控制器，以及一根能传数据的 USB 线。真机当前支持 **L0 上下轴**。
+
+1. **第一次使用，安装串口库。** 在解压后的仓库文件夹里打开终端，运行下面这条命令。
+
+   ```powershell
+   python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
+   ```
+
+2. **连接设备。** 按设备说明供电，用 USB 数据线连接电脑。新建一个真机聊天。在 **Codex** 里说 **「读取 `skills/osr-love-bridge-v4/SKILL.md`，连接我的 USB 真机，等待我下一条消息。」** 在 **OpenCode** 里选好本地模型，输入 `/osr-love-bridge-v4`。看到固件识别成功并显示实际 COM 口，就连上了。
+3. **试第一个动作。** 在同一个聊天里发 **「小幅上下三秒，然后回中结束」**。想看当前端口和动作阶段，可以让 Agent 查询控制器状态。在 OpenCode 里，对应的命令是 `/osr-love-bridge-v4 --status`。
+4. **结束控制。** 跟 Agent 说 **「停止并释放设备」**，或在 OpenCode 里输入 `/osr-love-bridge-v4 --stop`。已经开始运动时，控制器会先回中，再释放串口。
+
+**需要手动选端口时**，让 Agent 列出串口，或在 OpenCode 里输入 `/osr-love-bridge-v4 --list-ports`。例如设备显示为 `COM7`，就告诉 Agent 用 COM7，或输入 `/osr-love-bridge-v4 --port COM7`。列表为空时，可以在 Windows 的「设备管理器 → 端口（COM 和 LPT）」检查 USB 串口驱动。控制器默认按 65 毫米估算满行程，实测后可以用 `--mm-total` 指定毫米数。[真机参数说明](skills/osr-love-bridge-v4/README.md)
+
+## OpenCode 模拟器控制
 
 | 在项目聊天里输入 | 会发生什么 |
 | --- | --- |
@@ -24,14 +53,13 @@
 | `/osr-motion-lab --free` | 由 AI 自己决定采纳、部分采纳、另选动作或维持原样。 |
 | `/osr-motion-lab --l0-only` · `--all` | 预览只用上下轴，或开放全部六轴。 |
 | `/osr-motion-lab --stop` | 暂停预览，停在当前姿态。 |
-| `/osr-love-bridge-v4 --list-ports` · `--status` | 列出串口，或查看真机当前连接。 |
 
 真机控制目前支持 **L0 上下轴**。两段演示展示的是**六轴模拟器**。模拟器里的上下、平移、倾斜、扭转各有自己的节奏。你可以保留喜欢的倾斜动作，只让上下再大一点。两种模式都服从明确的停止指令和轴范围选择。
 
 <a id="local-model-zh"></a>
-### 🧠 接入本地模型
+### 🧠 给 OpenCode 接入本地模型
 
-本项目在 OpenCode v2.2.5 上验证。电脑上需要能运行 `python`，聊天需要一个支持结构化 JSON 输出的 Ollama 模型，OpenCode 里的提供方名称设为 `local`。模拟器使用 Python 标准库，真机另需 pyserial。
+下面的配置供 OpenCode 适配器使用。Codex 等能自行编排动作的 Agent 可以直接调用 Python。OpenCode 适配器在 v2.2.5 上验证，提供方名称为 `local`，需要选择支持结构化 JSON 输出的 Ollama 模型。
 
 已有可用的本地提供方，直接在 OpenCode 里选模型即可。第一次配置时，运行 `ollama list` 查看已安装的模型名。把[配置示例](docs/opencode.example.json)复制到仓库根目录，命名为 `opencode.json`，把两处 `YOUR_MODEL` 都换成实际模型名。已有配置时请合并所需字段。改好后重新打开项目。
 
