@@ -7,6 +7,13 @@ These skills let an agent use the meaning and mood of a conversation to make a m
 
 > **Adults only. This project is intended for adults. Minors are prohibited.**
 
+## ⚠️ Disclaimer & Intended Use
+
+**This project is strictly intended for educational, experimental, and recreational "hardware dancing" purposes only.**
+
+Please **DO NOT** use this Agent Skill for any purposes other than making your devices dance. The author takes no responsibility for any unintended scenarios, creative misuses, or physical/digital consequences resulting from how you choose to deploy this local skill. Use at your own risk!
+
+
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
 <p align="center">In Codex, ask it to load <code>osr-motion-lab</code> and open the preview. In OpenCode, type <code>/osr-motion-lab</code>.</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch the chat alongside the live SR6 simulator and its motion traces" width="720"></a></p>
