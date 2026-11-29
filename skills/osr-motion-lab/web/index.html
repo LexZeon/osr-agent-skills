@@ -1,71 +1,78 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>六轴动作预览</title>
-  <link rel="stylesheet" href="./app.css?v=help1">
+  <title data-i18n="page.title">Six-axis motion preview</title>
+  <link rel="stylesheet" href="./app.css?v=11-i18n1">
+  <script defer src="./ui-strings.js?v=11-i18n1"></script>
+  <script defer src="./runtime-strings.js?v=11-i18n1"></script>
+  <script defer src="./locale.js?v=11-i18n1"></script>
   <script defer src="./vendor/osr-emulator.js"></script>
-  <script defer src="./app.js?v=11-status2"></script>
+  <script defer src="./app.js?v=11-i18n1"></script>
 </head>
 <body>
   <main>
     <header class="page-heading">
-      <h1>六轴动作预览</h1>
+      <h1 data-i18n="page.title">Six-axis motion preview</h1>
       <div class="heading-actions">
-        <a class="help-link" href="./help.html" target="_blank" rel="noopener">使用帮助</a>
-        <div class="status" role="status"><span class="dot"></span><span id="status">正在连接</span></div>
+        <select id="language-select" class="language-select" data-i18n-aria="nav.language" aria-label="Interface language">
+          <option value="en" lang="en">English</option>
+          <option value="zh" lang="zh-CN">中文</option>
+        </select>
+        <a class="help-link" href="./help.html" target="_blank" rel="noopener" data-i18n="nav.help">Help</a>
+        <div class="status" role="status"><span class="dot"></span><span id="status" data-i18n="state.connecting">Connecting…</span></div>
       </div>
     </header>
     <div class="workspace">
       <section class="stage" aria-labelledby="stage-title">
         <div class="stage-head">
-          <h2 id="stage-title">SR6 模拟器</h2>
-          <button class="quiet" id="reset-view" type="button">复位视角</button>
+          <h2 id="stage-title" data-i18n="stage.title">SR6 simulator</h2>
+          <button class="quiet" id="reset-view" type="button" data-i18n="stage.reset">Reset view</button>
         </div>
-        <div id="viewport" aria-label="SR6 三维模型，拖动旋转，滚轮缩放"></div>
-        <div class="stage-foot"><span id="view-hint">拖动旋转 · 滚轮缩放</span><span id="segment"></span></div>
+        <div id="viewport" role="group" data-i18n-aria="stage.description" aria-label="3D SR6 model. Drag to rotate and scroll to zoom."></div>
+        <div class="stage-foot"><span id="view-hint" data-i18n="stage.hint">Drag to rotate · Scroll to zoom</span><span id="segment"></span></div>
       </section>
       <section class="controls" aria-labelledby="controls-title">
         <div class="control-head">
-          <h2 id="controls-title">预览控制</h2>
-          <button class="quiet" id="measure-exit" type="button" hidden>退出测量</button>
+          <h2 id="controls-title" data-i18n="controls.title">Preview controls</h2>
+          <button class="quiet" id="measure-exit" type="button" hidden data-i18n="measure.exit">Exit measurement</button>
         </div>
         <fieldset id="mode-controls" disabled>
-          <legend>AI 选择方式</legend>
+          <legend data-i18n="mode.label">How the agent chooses</legend>
           <div class="mode-switch">
-            <label><input type="radio" name="mode" value="semantic"><span>跟随语义</span></label>
-            <label><input type="radio" name="mode" value="free"><span>自由选择</span></label>
+            <label><input type="radio" name="mode" value="semantic"><span data-i18n="mode.semantic">Follow intent</span></label>
+            <label><input type="radio" name="mode" value="free"><span data-i18n="mode.free">Free choice</span></label>
           </div>
         </fieldset>
-        <label class="axis-switch"><span>只使用 L0</span>
+        <label class="axis-switch"><span data-i18n="controls.l0Only">L0 only</span>
           <input type="checkbox" id="only-l0" role="switch" disabled><i aria-hidden="true"></i>
         </label>
         <div class="playback">
-          <button type="button" id="demo" disabled><span aria-hidden="true">▶</span> 播放示例</button>
-          <button type="button" id="stop" disabled><span aria-hidden="true">■</span> 停止</button>
+          <button type="button" id="demo" disabled><span aria-hidden="true">▶</span> <span data-i18n="playback.demo">Play demo</span></button>
+          <button type="button" id="stop" disabled><span aria-hidden="true">■</span> <span data-i18n="playback.stop">Stop</span></button>
         </div>
-        <button class="measure-entry" id="measure-enter" type="button" aria-controls="manual-controls" disabled>进入测量模式</button>
+        <button class="measure-entry" id="measure-enter" type="button" aria-controls="manual-controls" disabled data-i18n="measure.enter">Enter measurement mode</button>
         <fieldset id="manual-controls" hidden disabled>
-          <label class="measure-field" for="measure-axis">测量轴
+          <label class="measure-field" for="measure-axis"><span data-i18n="measure.axis">Axis to measure</span>
             <select id="measure-axis">
-              <option value="L0">L0 · 上下</option><option value="L1">L1 · 前后平移</option>
-              <option value="L2">L2 · 左右平移</option><option value="R0">R0 · 扭转</option>
-              <option value="R1">R1 · 左右倾斜</option><option value="R2">R2 · 前后倾斜</option>
+              <option value="L0" data-i18n="axis.option.L0">L0 · Vertical</option><option value="L1" data-i18n="axis.option.L1">L1 · Forward/back translation</option>
+              <option value="L2" data-i18n="axis.option.L2">L2 · Left/right translation</option><option value="R0" data-i18n="axis.option.R0">R0 · Twist</option>
+              <option value="R1" data-i18n="axis.option.R1">R1 · Left/right tilt</option><option value="R2" data-i18n="axis.option.R2">R2 · Forward/back tilt</option>
             </select>
           </label>
           <div class="measure-field">
-            <label for="measure-range">目标坐标</label>
-            <input id="measure-value" type="number" min="0" max="9999" step="1" value="5000" aria-label="精确目标坐标">
+            <label for="measure-range" data-i18n="measure.target">Target position</label>
+            <input id="measure-value" type="number" min="0" max="9999" step="1" value="5000" data-i18n-aria="measure.exactTarget" aria-label="Exact target position">
           </div>
           <input id="measure-range" type="range" min="0" max="9999" step="1" value="5000">
           <div class="range-ends" aria-hidden="true"><span>0</span><span>9999</span></div>
-          <label class="live-send"><input id="measure-live" type="checkbox" checked>滑动即发送</label>
+          <label class="live-send"><input id="measure-live" type="checkbox" checked><span data-i18n="measure.live">Send while dragging</span></label>
           <div class="measure-buttons">
-            <button type="button" id="measure-send">发送当前位置</button>
-            <button type="button" id="measure-center">当前轴回中</button>
-            <button type="button" id="measure-lower">保存为下限</button>
-            <button type="button" id="measure-upper">保存为上限</button>
+            <button type="button" id="measure-send" data-i18n="measure.send">Send position</button>
+            <button type="button" id="measure-center" data-i18n="measure.center">Center axis</button>
+            <button type="button" id="measure-lower" data-i18n="measure.saveLower">Set lower limit</button>
+            <button type="button" id="measure-upper" data-i18n="measure.saveUpper">Set upper limit</button>
           </div>
           <p class="measure-note" id="measure-feedback" role="status"></p>
         </fieldset>
@@ -73,15 +80,15 @@
       </section>
     </div>
     <details class="limits-section" id="measure-limits" hidden>
-      <summary>六轴指令范围</summary>
+      <summary data-i18n="limits.title">Axis limits</summary>
       <table>
-        <caption>模拟器保存范围 · 坐标 0–9999</caption>
-        <thead><tr><th scope="col">轴</th><th scope="col">下限</th><th scope="col">上限</th></tr></thead>
+        <caption data-i18n="limits.caption">Saved simulator limits · Positions 0–9999</caption>
+        <thead><tr><th scope="col" data-i18n="limits.axis">Axis</th><th scope="col" data-i18n="limits.lower">Lower limit</th><th scope="col" data-i18n="limits.upper">Upper limit</th></tr></thead>
         <tbody id="limit-list"></tbody>
       </table>
     </details>
     <section class="trace-section" aria-labelledby="trace-title">
-      <div class="trace-heading"><h2 id="trace-title">动作轨迹</h2><span>最近 4 秒 · 指令坐标</span></div>
+      <div class="trace-heading"><h2 id="trace-title" data-i18n="trace.title">Motion traces</h2><span data-i18n="trace.window">Last 4 seconds · Commanded positions</span></div>
       <div id="traces" class="traces"></div>
     </section>
   </main>

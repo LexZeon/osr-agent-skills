@@ -30,6 +30,8 @@ Install Python, download and extract the [source ZIP](https://github.com/LexZeon
 
 Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. An ongoing motion loops while you chat, until a new one takes over or you stop it.
 
+Use the language selector at the top of the simulator to switch between English and 中文. The preview and its help page remember your choice. You can keep chatting with the agent in either language.
+
 To try the same preview from a terminal, run these lines from the repository root. The first opens a browser. The second plays the built-in demo. Close that session later with `python skills/osr-motion-lab/src/lab.py --session preview close`.
 
 ```shell
