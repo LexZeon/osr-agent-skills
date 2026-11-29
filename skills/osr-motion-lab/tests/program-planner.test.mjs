@@ -18,7 +18,7 @@ function packet(content, done = false) {
 }
 
 function fixture({ choice = "follow", operation = "cycle", scope = "current", instruction = "",
-  userText = "Continue", spokenIntent, model = "test-model", current = { l0_only: false }, result, retryResult, onEmit, stream }) {
+  userText = "Continue", spokenIntent, model = "test-model", current = { l0_only: false }, result, retryResult, onRequest, onEmit, stream }) {
   const requests = [], records = [];
   const abort = new AbortController();
   const run = () => planProgram({
@@ -28,6 +28,7 @@ function fixture({ choice = "follow", operation = "cycle", scope = "current", in
     fetchImpl: async (_url, init) => {
       requests.push(JSON.parse(init.body));
       assert.ok(requests.length <= 2);
+      onRequest?.(requests.length);
       if (stream) return new Response(stream);
       const json = JSON.stringify(requests.length === 2 ? retryResult ?? result : result);
       const half = Math.floor(json.length / 2);
@@ -58,6 +59,11 @@ test("a rejected initial rate can be corrected once without changing the selecte
   await assert.rejects(rejected.run, /twist.hz: 4/u);
   assert.equal(rejected.requests.length, 2);
   assert.deepEqual(rejected.records, []);
+
+  const cancelled = fixture({result: invalid, retryResult: fixed,
+    onRequest: count => { if (count === 2) cancelled.abort.abort(); }});
+  await assert.rejects(cancelled.run, {name: "AbortError"});
+  assert.deepEqual(cancelled.records, []);
 
   const late = fixture({result: {...cycle(initial()), more: [
     {action: "append_twist", preset: slot("twist", {hz: 4})},
