@@ -1,5 +1,5 @@
 <p align="right"><a href="README.zh-CN.md"><kbd>　简体中文　→　</kbd></a></p>
-
+> **Adults only. This project is intended for adults. Minors are prohibited.**
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>Tell an AI “like gentle rain” or “more up and down.” Watch it choose how a machine should move.</strong></p>
 
