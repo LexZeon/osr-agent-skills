@@ -1,6 +1,6 @@
 # L0 hardware controller
 
-Connect a Windows OpenCode chat to a T-Code v0.3 or v0.4 device over USB serial. The command reports the selected COM port and waits for a new request before sending the first positioning command. Each complete stage can play while the rest of a plan arrives.
+Connect a Windows chat agent to a T-Code v0.3 or v0.4 device over USB serial. The bridge reports the selected COM port and waits for a new request before sending the first positioning command. Each complete stage can play while the rest of a plan arrives.
 
 From the repository root, install the serial dependency into the Python interpreter that the plugin uses.
 
@@ -8,7 +8,9 @@ From the repository root, install the serial dependency into the Python interpre
 python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
 ```
 
-Open this repository in OpenCode v2.2.5. Type `/osr-love-bridge-v4` in a chat, then describe the motion. If you use a virtual environment, set `OSR_LAB_PYTHON` to its Python executable before starting OpenCode. The planner uses the chat's local model or the Ollama model named by `OSR_LAB_PLANNER_MODEL`. Its default endpoint is `http://127.0.0.1:11434/api/chat`. Set `OSR_LAB_PLANNER_URL` to use another loopback endpoint.
+**Codex and other local agents.** Load this skill and use its [direct Python interface](SKILL.md#direct-python-interface). The agent chooses the motion and submits its own JSON. It needs a Python tool and the same session ID across messages. Use `--port SIM` to test the protocol.
+
+**OpenCode.** Open this repository in OpenCode v2.2.5. Type `/osr-love-bridge-v4` in a chat, then describe the motion. If you use a virtual environment, set `OSR_LAB_PYTHON` to its Python executable before starting OpenCode. The adapter's planner uses the chat's local model or the Ollama model named by `OSR_LAB_PLANNER_MODEL`. Its default endpoint is `http://127.0.0.1:11434/api/chat`. Set `OSR_LAB_PLANNER_URL` to use another loopback endpoint.
 
 | Command | Behavior |
 | --- | --- |

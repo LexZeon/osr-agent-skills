@@ -245,7 +245,17 @@
     const statusLabel = cycling ? "正在循环播放" : phaseLabel[state.phase] || state.phase;
     if (el("status").textContent !== statusLabel) el("status").textContent = statusLabel;
     el("status").parentElement.dataset.phase = state.phase;
-    el("segment").textContent = !cycling && Number.isInteger(state.segment_index) ? "第 " + (state.segment_index + 1) + " 段" : "";
+    let viewportLabel = statusLabel;
+    if (!cycling && Number.isInteger(state.segment_index)) {
+      const number = "第 " + (state.segment_index + 1) + " 段";
+      if (state.phase === "playing") {
+        viewportLabel = number + " · 正在播放（共 " + state.current_segment.duration_s + " 秒）";
+      } else if (state.phase === "holding") {
+        const final = state.sealed && state.segment_index + 1 === state.segment_count;
+        viewportLabel = number + "已播完 · " + (final ? "保持位置" : "等待下一段");
+      }
+    }
+    if (el("segment").textContent !== viewportLabel) el("segment").textContent = viewportLabel;
     if (!sending) applyControls(state);
     lastState = state;
   }
@@ -260,6 +270,7 @@
       if (atStart === editCounter && !sending) update(state);
     } catch (error) {
       el("status").textContent = "模拟器连接已断开";
+      el("segment").textContent = "模拟器连接已断开";
       el("status").parentElement.dataset.phase = "disconnected";
       enableInputs(false);
       delay = 800;
