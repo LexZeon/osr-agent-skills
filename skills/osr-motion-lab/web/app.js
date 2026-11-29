@@ -123,6 +123,8 @@
     for (const row of limitRows) {
       row.low.disabled = row.high.disabled = !enabled;
     }
+    if (!enabled) el("thinking").disabled = true;
+    if (!enabled) el("center-all").disabled = el("centering-stop").disabled = true;
   }
   function renderFeedback() {
     el("measure-feedback").textContent = savedRange ? t("measure.saved", savedRange) : "";
@@ -132,7 +134,7 @@
   }
   function reportCoordinate(input) {
     input.setCustomValidity("");
-    if (!input.validity.valid) input.setCustomValidity(t("error.coordinates"));
+    if (!input.validity.valid) input.setCustomValidity(t("error.coordinateRange", {min: input.min, max: input.max}));
     return input.reportValidity();
   }
   const limitRows = axes.map(axis => {
@@ -163,8 +165,48 @@
   });
 
   function renderControlLabels(state) {
-    el("controls-title").textContent = t(state.measurement?.active ? "measure.title" : "controls.title");
-    el("measure-enter").textContent = t(state.phase === "playing" ? "measure.stopToEnter" : "measure.enter");
+    const hardware = state.target === "hardware";
+    const hardwareOffline = hardware && !state.device_connected;
+    const measuring = state.measurement?.active;
+    const centering = state.device_centering === true;
+    const ready = state.device_ready === true;
+    el("stage-title").textContent = t(hardware ? "hardware.stage" : "stage.title");
+    el("controls-title").textContent = t(measuring ? hardware ? "hardware.calibration" : "measure.title" : hardware ? "hardware.controls" : "controls.title");
+    el("measure-exit").textContent = t(hardware ? "hardware.finishCalibration" : "measure.exit");
+    el("demo").querySelector("[data-i18n]").textContent = t(hardware ? "hardware.demo" : "playback.demo");
+    el("limits-caption").textContent = t(hardware ? "hardware.limits" : "limits.caption");
+    const notice = el("hardware-notice");
+    notice.hidden = !hardware;
+    if (hardware) {
+      notice.dataset.connected = String(!hardwareOffline && !disconnected);
+      const key = hardwareOffline && state.device_error ? "hardware.failed" : hardwareOffline || disconnected ? "hardware.disconnected" : "hardware.connected";
+      const message = t(key, {port: state.port || t("hardware.unknownPort")});
+      if (el("hardware-status").textContent !== message) el("hardware-status").textContent = message;
+      el("hardware-display-note").textContent = t(ready ? "hardware.commanded" : "hardware.uncentered");
+    }
+    el("measure-enter").textContent = t(hardware ? state.phase === "playing" ? "hardware.stopToCalibrate" : "hardware.enterCalibration" : state.phase === "playing" ? "measure.stopToEnter" : "measure.enter");
+    const center = el("hardware-centering");
+    center.hidden = !hardware || !measuring;
+    if (!center.hidden) {
+      const centeringKey = state.centering_phase === "auxiliary" ? "hardware.centeringAux" : state.centering_phase === "stroke" ? "hardware.centeringStroke" : "hardware.centering";
+      const message = t(hardwareOffline || disconnected ? "hardware.offline" : centering ? centeringKey : ready ? "hardware.ready" : "hardware.centerRequired");
+      const status = el("hardware-centering-status");
+      if (status.textContent !== message) status.textContent = message;
+      el("center-all").textContent = t(centering ? "hardware.centeringButton" : "hardware.centerAll");
+      el("centering-stop").hidden = !centering;
+    }
+    const hint = el("hardware-limits-note");
+    hint.hidden = !hardware || !measuring || !ready || centering;
+    if (!hint.hidden) {
+      const axis = state.measurement.axis;
+      const [min, max] = state.device_ranges?.[axis] || state.measurement.limits[axis];
+      const message = t("hardware.limitHint", {min, max});
+      if (hint.textContent !== message) hint.textContent = message;
+    }
+    const note = el("thinking-note");
+    const message = t(typeof state.thinking === "boolean" ? "thinking.nextTurn" : "thinking.reopen");
+    if (note.textContent !== message) note.textContent = message;
+    note.hidden = false;
   }
 
   function applyControls(state) {
@@ -174,19 +216,41 @@
     el("measure-exit").hidden = !active;
     el("measure-enter").hidden = !measure || active;
     el("manual-controls").hidden = el("measure-limits").hidden = !active;
+    const hardware = state.target === "hardware";
     el("mode-controls").hidden = el("demo").closest(".playback").hidden = active;
     el("only-l0").checked = state.l0_only;
     for (const radio of document.querySelectorAll("input[name=mode]")) radio.checked = radio.value === state.mode;
-    enableInputs(true);
+    const hardwareOffline = state.target === "hardware" && !state.device_connected;
+    enableInputs(!hardwareOffline);
+    const centerAndCalibrate = hardware && active;
+    const centering = state.device_centering === true;
+    el("center-all").disabled = !centerAndCalibrate || hardwareOffline || centering;
+    el("centering-stop").disabled = !centerAndCalibrate || hardwareOffline || !centering;
+    if (centerAndCalibrate && (state.device_ready !== true || centering || hardwareOffline)) {
+      el("manual-controls").disabled = el("measure-exit").disabled = el("only-l0").disabled = true;
+      for (const row of limitRows) row.low.disabled = row.high.disabled = true;
+    }
+    const thinking = el("thinking");
+    thinking.disabled = typeof state.thinking !== "boolean";
+    thinking.checked = state.thinking === true;
     if (!active) return;
     const axis = el("measure-axis");
     axis.value = measure.axis;
     for (const option of axis.options) option.disabled = state.l0_only && option.value !== "L0";
     el("measure-live").checked = measure.live;
-    el("measure-range").value = measure.value;
-    if (document.activeElement !== el("measure-value")) el("measure-value").value = measure.value;
+    const [lo, hi] = hardware ? measure.limits[measure.axis] : [0, 9999];
+    const range = el("measure-range"), precise = el("measure-value");
+    range.min = precise.min = lo;
+    range.max = precise.max = hi;
+    el("measure-min").textContent = lo;
+    el("measure-max").textContent = hi;
+    range.value = measure.value;
+    if (document.activeElement !== precise) precise.value = measure.value;
     for (const {axis, low, high} of limitRows) {
       const bounds = measure.limits[axis];
+      const [min, max] = hardware ? state.device_ranges?.[axis] || bounds : [0, 9999];
+      low.min = high.min = min;
+      low.max = high.max = max;
       if (document.activeElement !== low) low.value = bounds[0];
       if (document.activeElement !== high) high.value = bounds[1];
     }
@@ -240,6 +304,7 @@
 
   function renderPlayback(state) {
     const cycling = state.cycling && state.phase === "playing";
+    const hardwareOffline = state.target === "hardware" && !state.device_connected;
     for (const trace of traces) {
       trace.value.textContent = formatPair(trace.axes, state.positions);
       const index = state.track_indices?.[trace.track];
@@ -256,11 +321,11 @@
       trace.preset.hidden = !label;
       plot(trace);
     }
-    const statusLabel = t(cycling ? "playback.loop" : "playback." + state.phase);
+    const statusLabel = t(hardwareOffline ? "hardware.offline" : cycling ? "playback.loop" : "playback." + state.phase);
     if (el("status").textContent !== statusLabel) el("status").textContent = statusLabel;
-    el("status").parentElement.dataset.phase = state.phase;
+    el("status").parentElement.dataset.phase = hardwareOffline ? "disconnected" : state.phase;
     let viewportLabel = statusLabel;
-    if (!cycling && Number.isInteger(state.segment_index)) {
+    if (!hardwareOffline && !cycling && Number.isInteger(state.segment_index)) {
       const index = state.segment_index + 1;
       if (state.phase === "playing") {
         viewportLabel = t("playback.segment", {index, seconds: state.current_segment.duration_s});
@@ -276,6 +341,7 @@
     const message = t("playback.disconnected");
     el("status").textContent = el("segment").textContent = message;
     el("status").parentElement.dataset.phase = "disconnected";
+    if (lastState?.target === "hardware") renderControlLabels(lastState);
   }
 
   // Repaint labels from the cached state. Do not replay a frame, send a command
@@ -295,7 +361,7 @@
       high.setAttribute("aria-label", t("measure.upperLabel", {axis}));
     }
     for (const input of document.querySelectorAll('input[type="number"]')) {
-      if (input.validity.customError) input.setCustomValidity(t("error.coordinates"));
+      if (input.validity.customError) input.setCustomValidity(t("error.coordinateRange", {min: input.min, max: input.max}));
     }
     if (lastState) {
       renderPlayback(lastState);
@@ -314,10 +380,12 @@
       const state = await response.json();
       if (atStart === editCounter && !sending) update(state);
     } catch (error) {
-      disconnected = true;
-      showDisconnected();
-      enableInputs(false);
-      delay = 800;
+      if (atStart === editCounter && !sending) {
+        disconnected = true;
+        showDisconnected();
+        enableInputs(false);
+        delay = 800;
+      }
     }
     setTimeout(poll, delay);
   }
@@ -336,10 +404,30 @@
     ["预览选项已变更，本轮编排已取消。", "error.controlsChanged"],
     ["测量模式中，自动编排已暂停。", "error.manual"],
     ["Invalid preview setting", "error.setting"],
+    ["Invalid thinking setting", "error.thinkingSetting"],
     ["Unknown preview setting", "error.unknownSetting"],
     ["This setting has been superseded", "error.superseded"],
     ["This stop has been superseded", "error.stopSuperseded"],
+    ["Calibrated L0 range is too narrow for the configured speed ceiling.", "error.hardwareSpeedRange"],
+    ["Complete hardware centering before measuring or starting motion.", "error.hardwareCenterRequired"],
+    ["Centering is already running.", "error.hardwareCenterRunning"],
   ]);
+  const hardwareErrors = [
+    [/^Calibrated range for ([LR][012]) exceeds the device's D2 bounds\.$/, "error.hardwareBounds"],
+    [/^Calibrated range for ([LR][012]) excludes the current commanded position\.$/, "error.hardwarePosition"],
+    [/^Calibrated range for ([LR][012]) violates the current L0 coupling envelope\.$/, "error.hardwareCoupling"],
+    [/^Invalid working range for ([LR][012])\.$/, "error.hardwareRange"],
+    [/^The range for ([LR][012]) must include its midpoint\.$/, "error.hardwareMidpoint"],
+  ];
+  function knownError(message) {
+    if (serverErrors.has(message)) return {key: serverErrors.get(message)};
+    if (typeof message !== "string") return null;
+    for (const [pattern, key] of hardwareErrors) {
+      const match = pattern.exec(message);
+      if (match) return {key, params: {axis: match[1]}};
+    }
+    return null;
+  }
   async function flush() {
     sending = true;
     savedRange = commandError = null;
@@ -355,9 +443,9 @@
         });
         const body = await response.json().catch(() => null);
         if (!response.ok || !body?.positions) {
-          const key = serverErrors.get(body?.error) || (response.ok ? "error.response" : "error.http");
-          commandError = {key, params: {status: response.status}};
-          if (body?.error && !serverErrors.has(body.error)) console.warn(body.error);
+          const known = knownError(body?.error);
+          commandError = known || {key: response.ok ? "error.response" : "error.http", params: {status: response.status}};
+          if (body?.error && !known) console.warn(body.error);
           renderFeedback();
           continue;
         }
@@ -388,9 +476,20 @@
     radio.addEventListener("change", () => command("config", {mode: radio.value}));
   }
   el("only-l0").addEventListener("change", e => command("config", {l0_only: e.target.checked}));
+  el("thinking").addEventListener("change", e => {
+    if (!e.target.disabled) command("thinking", {enabled: e.target.checked});
+  });
   el("demo").addEventListener("click", () => command("demo", {}));
   el("stop").addEventListener("click", () => command("stop", {}));
   const manual = (action, extra = {}) => command("measure", {action, ...extra});
+  el("center-all").addEventListener("click", e => {
+    e.currentTarget.disabled = true;
+    manual("center_all");
+  });
+  el("centering-stop").addEventListener("click", e => {
+    e.currentTarget.disabled = true;
+    command("stop", {});
+  });
   el("measure-enter").addEventListener("click", () => manual("enter"));
   el("measure-exit").addEventListener("click", () => manual("exit"));
   el("measure-axis").addEventListener("change", e => manual("axis", {axis: e.target.value}));

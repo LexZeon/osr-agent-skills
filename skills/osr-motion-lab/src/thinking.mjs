@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const preferences = new Map();
 
 function settingsPath(sessionID) {
   if (typeof sessionID !== "string" || !sessionID) throw new Error("A chat ID is required.");
@@ -10,10 +13,33 @@ function settingsPath(sessionID) {
   return { root, file: join(root, name) };
 }
 
+async function retrySharing(operation) {
+  // An atomic rename can briefly conflict with a Windows reader of the old file.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (process.platform !== "win32" || attempt === 5 ||
+          !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+      await delay(10 * (attempt + 1));
+    }
+  }
+}
+
 export async function readThinking(sessionID) {
   try {
-    const value = JSON.parse(await readFile(settingsPath(sessionID).file, "utf8"));
-    return value.enabled === true;
+    const file = settingsPath(sessionID).file;
+    const info = await retrySharing(() => stat(file, { bigint: true }));
+    const signature = `${info.ino}:${info.mtimeNs}:${info.size}`;
+    const cached = preferences.get(file);
+    if (cached?.signature === signature) return cached.enabled;
+    const value = JSON.parse(await retrySharing(() => readFile(file, "utf8")));
+    const enabled = value.enabled === true;
+    if (!preferences.has(file) && preferences.size >= 256) {
+      preferences.delete(preferences.keys().next().value);
+    }
+    preferences.set(file, { signature, enabled });
+    return enabled;
   } catch (error) {
     if (error.code === "ENOENT") return false;
     throw error;
@@ -27,7 +53,7 @@ export async function writeThinking(sessionID, enabled) {
   const temp = join(root, randomUUID() + ".tmp");
   try {
     await writeFile(temp, JSON.stringify({ enabled }), { flag: "wx", mode: 0o600 });
-    await rename(temp, file);
+    await retrySharing(() => rename(temp, file));
   } finally {
     await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
   }

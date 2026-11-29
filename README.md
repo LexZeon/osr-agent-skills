@@ -3,7 +3,7 @@
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>Tell an AI “like gentle rain” or “more up and down.” Watch it choose how a machine should move.</strong></p>
 
-These skills let an agent use the meaning and mood of a conversation to make a mechanical device “dance.” They are tools for embodied AI research. Codex and other agents with local command access can drive the Python controllers directly. OpenCode also has ready-made slash commands. The USB bridge moves a real OSR device up and down. The simulator shows six axes, including tilt and twist.
+These skills let an agent use the meaning and mood of a conversation to make a mechanical device “dance.” They are tools for embodied AI research. Codex and other agents with local command access can drive the Python controllers directly. OpenCode also has ready-made slash commands. Motion Lab uses one six-axis motion engine for the browser preview and compatible USB hardware.
 
 > **Adults only. This project is intended for adults. Minors are prohibited.**
 
@@ -42,7 +42,7 @@ python skills/osr-motion-lab/src/lab.py --session preview demo
 <a id="hardware"></a>
 ## 🔌 Connect a real device
 
-You need a Windows PC, an OSR controller with T-Code v0.3 or v0.4 firmware, and a USB data cable. This bridge operates the vertical axis, **L0**.
+You need a USB T-Code controller that advertises all six position axes (L0, L1, L2, R0, R1 and R2), a data cable, and a calibrated device. The new Motion Lab hardware output uses its existing motion programs, maps them into the controller's advertised working ranges and opens the same browser preview automatically.
 
 1. **Install the Python serial library once.** Run this command in the extracted repository folder.
 
@@ -50,11 +50,19 @@ You need a Windows PC, an OSR controller with T-Code v0.3 or v0.4 firmware, and 
    python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
    ```
 
-2. **Connect the device.** Power it as directed by its manufacturer and plug its USB data cable into the PC. Start a separate chat for the device. In **Codex**, say **“Read `skills/osr-love-bridge-v4/SKILL.md`, connect my USB device and wait for my next message.”** In **OpenCode**, select your local model and enter `/osr-love-bridge-v4`. Wait for the bridge to identify the firmware and report the actual COM port.
-3. **Send the first motion.** In the same chat, try **“Move up and down a little for three seconds, then return to center.”** To check the port and current stage, ask your agent for the bridge status. In OpenCode, the command is `/osr-love-bridge-v4 --status`.
-4. **End the session.** Tell your agent **“Stop and release the device,”** or enter `/osr-love-bridge-v4 --stop` in OpenCode. If motion has started, the bridge returns to neutral before releasing the port.
+2. **Connect all six axes.** Power the device according to its instructions and plug its USB cable into the computer. Select your local model and start a new OpenCode chat.
 
-**If automatic detection needs a port**, ask your agent to list the ports, or enter `/osr-love-bridge-v4 --list-ports` in OpenCode. If your controller appears as `COM7`, tell the agent to use COM7, or enter `/osr-love-bridge-v4 --port COM7`. If the list is empty, check **Device Manager → Ports (COM & LPT)** and the controller's USB serial driver. The bridge uses 65 mm as its default full-travel estimate. Supply your measured travel at connection with `--mm-total`. [Hardware reference](skills/osr-love-bridge-v4/README.md)
+   ```text
+   /osr-motion-lab --hardware --mm-total 65
+   ```
+
+   Replace 65 with your measured full L0 travel in millimeters. The command checks firmware and axes, selects the serial port automatically, and opens the preview in measurement mode. Add `--port COM7` (your actual port) if multiple ports are detected.
+3. **Calibrate, then let the agent choose.** In measurement mode, click **Center all axes** and wait for the centering sequence. Select each axis, adjust its position and save or edit the working limits within the firmware's ranges. Exit measurement to allow automatic motion. Choose Follow intent or Free choice, switch thinking on or off in the panel, and chat as you would with the simulator. Use `--centered` at connection only if you have already confirmed all six calibrated midpoint positions. The physical output applies the same L0 coupling and a bounded command rate. The preview shows commanded positions. The firmware does not supply measured position feedback.
+4. **Pause or disconnect.** Click Stop or use `/osr-motion-lab --stop` to hold the last commanded pose. Use `/osr-motion-lab --close` to disconnect and release the serial port. Reenter `/osr-motion-lab` to reopen an already connected preview.
+
+For Codex or other local agents, load [the Motion Lab skill](skills/osr-motion-lab/SKILL.md) and specify the measured travel and hardware target. To exercise the entire six-axis serial output path without connecting a device, use `/osr-motion-lab --hardware --port SIM`.
+
+The new six-axis transport has been verified with a software serial sink. Physical hardware compatibility depends on the firmware and calibration. The [legacy V4 bridge](skills/osr-love-bridge-v4/README.md) remains available for L0-only devices using `/osr-love-bridge-v4`. Use one controller at a time.
 
 ## OpenCode preview controls
 
@@ -64,12 +72,13 @@ You need a Windows PC, an OSR controller with T-Code v0.3 or v0.4 firmware, and 
 | `/osr-motion-lab --free` | The agent can follow, adapt, choose another motion or keep its current one. |
 | `/osr-motion-lab --l0-only` · `--all` | Use just the vertical axis in the preview, or enable all six axes. |
 | `/osr-motion-lab --stop` | Pause the preview and hold its current pose. |
+| `/osr-motion-lab --close` | Close this preview and release its USB device, if connected. |
 | `/osr-think on` · `/osr-think off` | Enable thinking or return to fast mode for the next reply and motion plan. |
 | `/osr-think` | Show the thinking preference for the current chat. |
 
-Thinking is off by default. This preference is saved separately for each chat and works with both the simulator and the live L0 bridge. Switching it leaves the current motion running. Thinking requires a compatible local model and can increase response and planning time. Models that always reason may still use a minimal thinking level in fast mode.
+Thinking is off by default. The **Thinking** switch in the preview is synchronized with the OpenCode command and saved separately for each chat. It works in simulator and hardware modes. Switching it leaves the current motion running. Thinking requires a compatible local model and can increase response and planning time. Models that always reason may still use a minimal thinking level in fast mode.
 
-The live bridge drives **one axis (L0)**. The demonstrations show the **six-axis simulator**. In the simulator, stroke, translation, tilt and twist can each loop at their own pace. For instance, you can ask for a wider up-and-down motion while keeping the tilt you already like. Both chat modes respect an explicit stop and the selected axes.
+The demonstrations show the six-axis simulator. Stroke, translation, tilt and twist can each loop at their own pace. For instance, you can ask for a wider up-and-down motion while keeping the tilt you already like. Both chat modes respect an explicit stop and the selected axes.
 
 <a id="local-model"></a>
 ### 🧠 Connect a local model in OpenCode

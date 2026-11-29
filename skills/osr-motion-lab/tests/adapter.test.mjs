@@ -3,7 +3,22 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import adapter, { applyFollowEnding } from "../.opencode/plugins/osr-motion-lab.js";
+import adapter, { applyFollowEnding, parseStartOptions } from "../.opencode/plugins/osr-motion-lab.js";
+
+test("hardware launch options keep connection flags separate from motion controls", () => {
+  assert.deepEqual(parseStartOptions(["--hardware", "--port", "SIM", "--mm-total", "65", "--free", "--all"]), {
+    hardware: true, launch: ["--hardware", "--port", "SIM", "--mm-total", "65"],
+    config: { mode: "free", l0_only: false }, demo: false,
+  });
+  assert.deepEqual(parseStartOptions(["--semantic", "--demo"]), {
+    hardware: false, launch: [], config: { mode: "semantic" }, demo: true,
+  });
+  for (const tokens of [["--port", "COM3"], ["--hardware", "--port"],
+    ["--hardware", "--mm-total", "-1"], ["--hardware", "--mm-total", "Infinity"],
+    ["--hardware", "--free", "--semantic"], ["--hardware", "--hardware"]]) {
+    assert.throws(() => parseStartOptions(tokens));
+  }
+});
 import { writeThinking } from "../src/thinking.mjs";
 
 test("follow playback uses a whole-program ending grounded in the current message", () => {

@@ -10,6 +10,42 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
+const hostVersion = 7;
+export function parseStartOptions(tokens) {
+  const config = {}, launch = [];
+  let hardware = false, demo = false;
+  const seen = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const flag = tokens[i];
+    if (seen.has(flag)) throw new Error("Duplicate option: " + flag);
+    seen.add(flag);
+    switch (flag) {
+      case "--hardware": hardware = true; launch.push(flag); break;
+      case "--centered": launch.push(flag); break;
+      case "--port":
+      case "--mm-total": {
+        const value = tokens[++i];
+        if (!value || value.startsWith("--") ||
+            (flag === "--mm-total" && (!Number.isFinite(Number(value)) || Number(value) <= 0))) {
+          throw new Error("Invalid value for " + flag);
+        }
+        launch.push(flag, value);
+        break;
+      }
+      case "--free": config.mode = "free"; break;
+      case "--semantic": config.mode = "semantic"; break;
+      case "--l0-only": config.l0_only = true; break;
+      case "--all": config.l0_only = false; break;
+      case "--demo": demo = true; break;
+      default: throw new Error("Unknown Motion Lab option: " + flag);
+    }
+  }
+  if ((seen.has("--free") && seen.has("--semantic")) || (seen.has("--all") && seen.has("--l0-only"))) {
+    throw new Error("Choose one motion mode and one axis scope.");
+  }
+  if (launch.length && !hardware) throw new Error("Use --hardware with device connection options.");
+  return { hardware, launch, config, demo };
+}
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]"];
 const moduleNames = ["l0", "move", "tilt", "twist"];
 const values = (...items) => ({type: "string", enum: items});
@@ -203,7 +239,8 @@ export default {
       const final = messages.at(-1);
       if (!final || final.role !== "assistant" || final.id !== history.findLast(m => m.type === "assistant")?.id
           || final.id === chat.checkpoint || messages.findLast(m => m.role === "user")?.id !== latest) return;
-      if (current.measurement?.active || current.barrier_generation >= chat.submitted) {
+      if (current.measurement?.active || (current.target === "hardware" && !current.device_connected) ||
+          current.barrier_generation >= chat.submitted) {
         chat.checkpoint = final.id;
         chat.error = "";
         await persist(chat);
@@ -372,8 +409,11 @@ export default {
       const profile = state.phase === "playing" ? state.current_segment?.l0 : null;
       const legSeconds = (hz, fraction = 1) => typeof hz === "number" && hz > 0 ? Number((0.5 * fraction / hz).toFixed(4)) : null;
       const manual = state.measurement?.active;
+      const unavailable = state.target === "hardware" && !state.device_connected;
       const snapshot = {
         mode: state.mode, allowed_axes: state.l0_only ? ["L0"] : ["L0", "L1", "L2", "R0", "R1", "R2"],
+        target: state.target || "simulator",
+        ...(state.target === "hardware" ? {device_connected: state.device_connected, port: state.port} : {}),
         playback: state.phase, measurement: manual
           ? {manual: true, automatic_playback_paused: true, axis: state.measurement.axis, position: state.positions[state.measurement.axis]}
           : {manual: false},
@@ -389,7 +429,7 @@ export default {
         } : null,
       };
       chat.mode = state.mode;
-      chat.manual = Boolean(manual);
+      chat.manual = Boolean(manual || unavailable);
       chat.controls = state.control_revision;
       snapshot.modules = state.current_segment || null;
       snapshot.current_base_radii = state.current_radii || null;
@@ -402,7 +442,7 @@ export default {
       const [state, history] = await Promise.all([readPreview(chat), ctx.session.context({sessionID: chat.id})]);
       if (chat.latest !== turnID) return;
       if (!state.active) { await forget(chat); return; }
-      if (state.host_version < 6) {
+      if (state.host_version < hostVersion) {
         const migrated = await invoke(chat.id, "start");
         if (migrated.host_version < 6) throw new Error("旧版预览正播放或测量。结束后输入 /osr-motion-lab 可切到 V11。");
         chat.previewURL = migrated.url;
@@ -532,7 +572,7 @@ export default {
       const tokens = input ? input.split(/\s+/) : [];
       const tell = (description, text = description) => ctx.session.synthetic({ sessionID: id, description, text, resume: false });
       if (input === "--help" || input === "-h") {
-        await tell("动作模拟器用法", "V11 · /osr-motion-lab 打开预览。--semantic 跟随语义，--free 自由选择，--l0-only 仅 L0，--all 开放全部轴。--demo 显示示例，--stop 暂停，--status 查看状态，--close 关闭预览服务。");
+        await tell("动作模拟器用法", "/osr-motion-lab 打开模拟器。/osr-motion-lab --hardware --mm-total <实测行程毫米数> 连接六轴真机并打开测量模式（可用 --port COMx 指定端口）。--centered 仅用于已确认全部轴在中位的设备。--semantic 跟随语义，--free 自由选择，--l0-only 仅 L0，--all 全部轴。--demo 播放示例，--stop 暂停保位，--status 查看状态，--close 关闭并释放设备。");
         return;
       }
       const chat = chats.get(id);
@@ -559,7 +599,7 @@ export default {
           if (["partial", "independent"].includes(decision.choice) && decision.instruction) details.push("采用意图 " + decision.instruction);
         }
         if (chat?.error) details.push(chat.error);
-        await tell("动作模拟器状态", [current.host_version >= 6 ? "V11" : "旧版预览", current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "全部模块",
+        await tell("动作模拟器状态", [current.host_version >= 6 ? "V11" : "旧版预览", current.target === "hardware" ? "真机 " + current.port + (current.device_connected ? " 已连接" : " 已断开") : "模拟器", current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "全部模块",
           current.measurement?.active ? "手动测量中" : current.cycling ? "各模块循环中" : current.phase,
           ...details, current.url].filter(Boolean).join(" · "));
         return;
@@ -567,18 +607,19 @@ export default {
       if (input === "--stop") {
         if (chat) { cancel(chat); chat.latest = null; }
         if (current.active) await invoke(id, "stop");
-        await tell("模拟动作已暂停");
+        await tell(current.target === "hardware" ? "动作已暂停 · 保持最后指令位置" : "模拟动作已暂停");
         return;
       }
-      if (tokens.some(t => !["--free", "--semantic", "--l0-only", "--all", "--demo"].includes(t))
-          || (tokens.includes("--free") && tokens.includes("--semantic"))
-          || (tokens.includes("--all") && tokens.includes("--l0-only"))) {
-        throw new Error("模拟器选项无效，请查看 /osr-motion-lab --help。");
-      }
+      const options = parseStartOptions(tokens);
       if (await liveInChat(id)) throw new Error("当前聊天连接着设备。请在新的 OpenCode 聊天中输入 /osr-motion-lab 打开模拟器。");
       let state = current;
-      if (!current.active || current.host_version < 6 || !tokens.length) {
-        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open"]);
+      if (!current.active || current.host_version < hostVersion || options.hardware || !tokens.length) {
+        const launch = [...options.launch];
+        if (options.hardware) {
+          const bridge = join(root, "..", "osr-love-bridge-v4", "src", "osr_bridge_v4.py");
+          if (existsSync(bridge)) launch.push("--bridge-path", bridge);
+        }
+        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open", ...launch]);
       }
       if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab，即可沿用当前窗口切到 V11。");
       if (!chats.has(id) || !current.active) {
@@ -595,20 +636,17 @@ export default {
         attached.previewURL = state.url;
         await persist(attached);
       }
-      const config = {};
-      if (tokens.includes("--free")) config.mode = "free";
-      if (tokens.includes("--semantic")) config.mode = "semantic";
-      if (tokens.includes("--l0-only")) config.l0_only = true;
-      if (tokens.includes("--all")) config.l0_only = false;
-      if (Object.keys(config).length || tokens.includes("--demo")) {
+      const {config, demo} = options;
+      if (Object.keys(config).length || demo) {
         const attached = chats.get(id);
         cancel(attached);
         attached.latest = null;
         if (Object.keys(config).length) state = await invoke(id, "config", config);
-        if (tokens.includes("--demo")) state = await invoke(id, "demo");
+        if (demo) state = await invoke(id, "demo");
       }
-      await tell("动作模拟器已连接", [
-        "V11", state.mode === "free" ? "自由选择" : "跟随语义", state.l0_only ? "仅 L0" : "全部模块",
+      await tell(state.target === "hardware" ? "六轴真机及预览已连接" : "动作模拟器已连接", [
+        "V11", state.target === "hardware" ? "真机 " + state.port : "模拟器",
+        state.mode === "free" ? "自由选择" : "跟随语义", state.l0_only ? "仅 L0" : "全部模块",
         state.url, "可在此聊天直接发送下一句话。",
       ].filter(Boolean).join(" · "));
     }

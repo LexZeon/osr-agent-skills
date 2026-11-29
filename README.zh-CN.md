@@ -3,7 +3,7 @@
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>跟 AI 说「像细雨一样轻」或「上下幅度再大一点」，看它会怎么让机器动起来。</strong></p>
 
-这是一组用于具身智能研究的 Agent 技能。Agent 根据你说的话和聊天氛围选动作，让机械设备“跳舞”。Codex 和其他能运行本地命令的 Agent 可以直接控制它，OpenCode 也有现成的斜杠命令。接上 USB 真机，可以控制上下运动。打开六轴模拟器，还能看它怎样安排平移、倾斜和扭转。
+这是一组用于具身智能研究的 Agent 技能。Agent 根据你说的话和聊天氛围选动作，让机械设备“跳舞”。Codex 和其他能运行本地命令的 Agent 可以直接控制它，OpenCode 也有现成的斜杠命令。Motion Lab 用同一套六轴动作引擎驱动浏览器预览和兼容的 USB 真机。
 
 > **仅限成人。本项目旨在面向成人。未成年人禁止参与**
 
@@ -41,7 +41,7 @@ python skills/osr-motion-lab/src/lab.py --session preview demo
 <a id="hardware-zh"></a>
 ## 🔌 连接真机
 
-准备一台 Windows 电脑、装有 T-Code v0.3 或 v0.4 固件的 OSR 控制器，以及一根能传数据的 USB 线。真机当前支持 **L0 上下轴**。
+准备一台通过 T-Code 报告全部六个位置轴（L0、L1、L2、R0、R1、R2）的控制器、一根 USB 数据线，并完成设备自身的校准。新的 Motion Lab 真机输出共用模拟器的动作引擎，并将指令映射到设备报告的工作范围内。连接成功会自动打开预览。
 
 1. **第一次使用，安装串口库。** 在解压后的仓库文件夹里打开终端，运行下面这条命令。
 
@@ -49,11 +49,19 @@ python skills/osr-motion-lab/src/lab.py --session preview demo
    python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
    ```
 
-2. **连接设备。** 按设备说明供电，用 USB 数据线连接电脑。新建一个真机聊天。在 **Codex** 里说 **「读取 `skills/osr-love-bridge-v4/SKILL.md`，连接我的 USB 真机，等待我下一条消息。」** 在 **OpenCode** 里选好本地模型，输入 `/osr-love-bridge-v4`。看到固件识别成功并显示实际 COM 口，就连上了。
-3. **试第一个动作。** 在同一个聊天里发 **「小幅上下三秒，然后回中结束」**。想看当前端口和动作阶段，可以让 Agent 查询控制器状态。在 OpenCode 里，对应的命令是 `/osr-love-bridge-v4 --status`。
-4. **结束控制。** 跟 Agent 说 **「停止并释放设备」**，或在 OpenCode 里输入 `/osr-love-bridge-v4 --stop`。已经开始运动时，控制器会先回中，再释放串口。
+2. **连接六轴真机。** 按设备说明供电，用 USB 数据线连接电脑。选好本地模型，打开一个新的 OpenCode 聊天，输入：
 
-**需要手动选端口时**，让 Agent 列出串口，或在 OpenCode 里输入 `/osr-love-bridge-v4 --list-ports`。例如设备显示为 `COM7`，就告诉 Agent 用 COM7，或输入 `/osr-love-bridge-v4 --port COM7`。列表为空时，可以在 Windows 的「设备管理器 → 端口（COM 和 LPT）」检查 USB 串口驱动。控制器默认按 65 毫米估算满行程，实测后可以用 `--mm-total` 指定毫米数。[真机参数说明](skills/osr-love-bridge-v4/README.md)
+   ```text
+   /osr-motion-lab --hardware --mm-total 65
+   ```
+
+   将 65 换成你实测的 L0 满行程毫米数。命令核对固件和六轴、自动识别串口并打开预览，先进入测量模式。发现多个串口时，可加 `--port COM7`（换成实际端口号）。
+3. **先校准，再交给 AI。** 在测量模式里点击「全部轴回中」，等待回中步骤完成，再逐轴调整位置，保存或编辑设备报告范围内的上下限。退出测量后，选择跟随／自由模式、切换思考，再继续和 Agent 聊天。已确认六个轴在校准中位时，可以在连接命令后加 `--centered` 跳过回中步骤。真机输出保留 L0 联动倍率，并对每帧指令做限速。预览显示已发送的目标坐标，固件没有位置反馈。
+4. **暂停或断开。** 点击「停止」或输入 `/osr-motion-lab --stop` 可以保持最后的指令姿态。输入 `/osr-motion-lab --close` 关闭预览并释放串口。已有连接时再输入 `/osr-motion-lab` 可重新打开页面。
+
+Codex 等能运行本地命令的 Agent 也可以加载 [Motion Lab 技能](skills/osr-motion-lab/SKILL.md)，指定实测行程和真机输出。输入 `/osr-motion-lab --hardware --port SIM` 可在软件串口上测试完整六轴输出流程。
+
+新的六轴串口输出功能已经在软件模拟端口上验证，实际设备兼容性取决于固件及校准。[旧版 V4](skills/osr-love-bridge-v4/README.md) 仍可用 `/osr-love-bridge-v4` 驱动仅 L0 的设备。请使用单一控制器接管设备。
 
 ## OpenCode 模拟器控制
 
@@ -63,12 +71,13 @@ python skills/osr-motion-lab/src/lab.py --session preview demo
 | `/osr-motion-lab --free` | 由 AI 自己决定采纳、部分采纳、另选动作或维持原样。 |
 | `/osr-motion-lab --l0-only` · `--all` | 预览只用上下轴，或开放全部六轴。 |
 | `/osr-motion-lab --stop` | 暂停预览，停在当前姿态。 |
+| `/osr-motion-lab --close` | 关闭当前预览并释放已连接的 USB 真机。 |
 | `/osr-think on` · `/osr-think off` | 开启思考，或恢复快速模式。从下一轮回复和动作编排生效。 |
 | `/osr-think` | 查看当前聊天的思考设置。 |
 
-思考默认关闭，每个聊天单独保存设置，模拟器和 L0 真机控制都支持。切换时正在播放的动作会继续。开启后需要模型支持推理功能，回复和动作编排可能变慢。对于必须推理的模型，快速模式也可能保留最低档思考。
+思考默认关闭，网页上的「思考」开关与 OpenCode 命令同步，每个聊天单独保存。模拟器和六轴真机模式都支持。切换时正在播放的动作会继续。开启后需要模型支持推理功能，回复和动作编排可能变慢。对于必须推理的模型，快速模式也可能保留最低档思考。
 
-真机控制目前支持 **L0 上下轴**。两段演示展示的是**六轴模拟器**。模拟器里的上下、平移、倾斜、扭转各有自己的节奏。你可以保留喜欢的倾斜动作，只让上下再大一点。两种模式都服从明确的停止指令和轴范围选择。
+两段演示展示的是六轴模拟器。上下、平移、倾斜、扭转各有自己的节奏。你可以保留喜欢的倾斜动作，只让上下再大一点。两种模式都服从明确的停止指令和轴范围选择。
 
 <a id="local-model-zh"></a>
 ### 🧠 给 OpenCode 接入本地模型

@@ -18,15 +18,17 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 import webbrowser
 
+from hardware import HardwareSink
 from measurement import Measurement, coordinate
 from motion import AXES, MODULES, Cycle, Engine, validate_segment
+from thinking import read_thinking, write_thinking
 
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 6
+HOST_VERSION = 7
 
 
 def demo_segments():
@@ -58,16 +60,24 @@ def generation(value):
 
 
 class Playback:
-    def __init__(self, session, settings=None):
+    def __init__(self, session, settings=None, hardware=None):
         self.lock = threading.RLock()
         self.session = session
         self.engine = Engine()
-        self.positions = dict.fromkeys(AXES, 5000)
+        self.hardware = hardware
+        self.device_error = None
+        self.manual_target = None
+        self.positions = dict(hardware.positions) if hardware else dict.fromkeys(AXES, 5000)
         self.measurement = Measurement(settings)
+        if hardware:
+            self.measurement.limits = dict(hardware.ranges)
+            self.measurement.select(self.measurement.axis, self.positions)
+            self.measurement.active = True
+            self.align_engine()
         self.mode = "semantic"
         self.l0_only = False
         self.revision = self.frames = self.control_revision = 0
-        self.phase = "waiting"
+        self.phase = "measuring" if hardware else "waiting"
         self.stream_id = None
         self.generation = self.barrier = -1
         self.sealed = False
@@ -91,6 +101,17 @@ class Playback:
                 current = cycle.current()
             result = dict(
                 active=True, host_version=HOST_VERSION, session=self.session, mode=self.mode,
+                thinking=read_thinking(self.session),
+                target="hardware" if self.hardware else "simulator",
+                port=self.hardware.port if self.hardware else None,
+                device_connected=bool(self.hardware and self.hardware.active),
+                device_error=self.device_error,
+                firmware=self.hardware.firmware if self.hardware else None,
+                device_ranges=dict(self.hardware.device_ranges) if self.hardware else None,
+                mm_total=self.hardware.mm_total if self.hardware else None,
+                device_ready=bool(self.hardware and self.hardware.active and self.hardware.ready),
+                device_centering=bool(self.hardware and self.hardware.active and self.hardware.centering),
+                centering_phase=self.hardware.centering_phase if self.hardware else None,
                 l0_only=self.l0_only, phase=self.phase, revision=self.revision,
                 control_revision=self.control_revision,
                 stream_id=self.stream_id, generation=self.generation,
@@ -100,8 +121,9 @@ class Playback:
                 accepted_at=self.accepted_at, first_frame_at=self.first_frame_at,
                 current_segment=current, positions=dict(self.positions),
                 current_radii=self.engine.current_radii(),
-                tcode=((self.measurement.last_line or "")
-                       if self.measurement.active else line + "\n"),
+                tcode=(self.hardware.last_tcode if self.hardware else
+                       (self.measurement.last_line or "") if self.measurement.active
+                       else line + "\n"),
                 measurement=self.measurement.state(), cycling=bool(cycle),
                 track_indices=cycle.indices.copy() if cycle else {},
                 track_lengths={n: len(t) for n, t in cycle.tracks.items()} if cycle else {},
@@ -135,6 +157,7 @@ class Playback:
         self.stream_id = self.index = self.started = self.last_tick = None
         self.accepted_at = self.first_frame_at = None
         self.last_patch = None
+        self.manual_target = None
         self.sealed = True
         self.phase = phase
         self.revision += 1
@@ -158,14 +181,50 @@ class Playback:
         if single and self.measurement.active and self.measurement.axis != "L0":
             self.measurement.select("L0", self.positions)
             self.measurement.last_line = None
+            self.manual_target = None
         # A deliberate setting change seals additions from the old planner.
         self.barrier = self._next_generation() if stamp is None else stamp
         self.sealed = True
         self.revision += 1
 
+    def set_measurement_limits(self, axis, low, high):
+        if not self.hardware:
+            self.measurement.set_limits(axis, low, high)
+            return
+        m = self.measurement
+        previous = dict(m.limits)
+        previous_value = m.value
+        limits = dict(previous)
+        limits[axis] = (coordinate(low), coordinate(high))
+        self.hardware.set_ranges(limits)
+        try:
+            m.limits = dict(self.hardware.ranges)
+            m.select(m.axis, self.positions)
+            m.save()
+        except Exception:
+            self.hardware.set_ranges(previous)
+            m.limits = previous
+            m.value = previous_value
+            raise
+        self.manual_target = None
+        self.align_engine()
+
     def measure(self, data):
         m = self.measurement
         op = data.get("action")
+        if self.hardware and op == "center_all":
+            if not m.active:
+                raise ValueError("请先进入测量模式。")
+            if self.hardware.centering:
+                raise ValueError("Centering is already running.")
+            self.hardware.begin_center()
+            self.barrier = self.generation = self._next_generation()
+            self._clear("measuring")
+            return
+        if self.hardware and (not self.hardware.ready or self.hardware.centering):
+            if op == "enter" and m.active:
+                return
+            raise ValueError("Complete hardware centering before measuring or starting motion.")
         if op in ("enter", "exit"):
             enter = op == "enter"
             if m.active == enter:
@@ -185,7 +244,7 @@ class Playback:
         if axis not in AXES:
             raise ValueError("无效的测量轴。")
         if op == "limits":
-            m.set_limits(axis, data.get("low"), data.get("high"))
+            self.set_measurement_limits(axis, data.get("low"), data.get("high"))
         elif op == "live":
             if type(data.get("value")) is not bool:
                 raise ValueError("滑动即发送须选开或关。")
@@ -195,20 +254,35 @@ class Playback:
             raise ValueError("目前只使用 L0。")
         elif op == "axis":
             m.select(axis, self.positions)
+            self.manual_target = None
         elif axis != m.axis:
             raise ValueError("测量轴已切换，请重试。")
         elif op in ("lower", "upper", "position", "send", "center"):
-            pos = 5000 if op == "center" else coordinate(data.get("value", m.value))
-            m.value = pos
+            center = round(sum(m.limits[axis]) / 2) if self.hardware else 5000
+            pos = center if op == "center" else coordinate(data.get("value", m.value))
+            if self.hardware:
+                targets = dict(self.positions)
+                targets[axis] = pos
+                held = axis == "L0"
+                targets = self.hardware.constrain_target(targets, l0_only=held)
+                pos = targets[axis]
+            else:
+                m.value = pos
             if op in ("lower", "upper"):
                 low, high = m.limits[axis]
-                m.set_limits(axis, pos if op == "lower" else low,
-                             pos if op == "upper" else high)
+                self.set_measurement_limits(axis, pos if op == "lower" else low,
+                                            pos if op == "upper" else high)
+            elif self.hardware and (m.live or op in ("send", "center")):
+                m.value = pos
+                self.manual_target = (targets, held)
             elif m.live or op in ("send", "center"):
+                m.value = pos
                 self.positions[axis] = pos
                 self.last_step_ms = 80
                 m.last_line = f"{axis}{pos:04d}I80\n"
                 self.frames += 1
+            else:
+                m.value = pos
         else:
             raise ValueError("未知的测量操作。")
         self.revision += 1
@@ -303,7 +377,16 @@ class Playback:
     def command(self, action, data):
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
+        if action == "thinking":
+            if data.keys() != {"enabled"} or type(data["enabled"]) is not bool:
+                raise ValueError("Invalid thinking setting")
+            write_thinking(self.session, data["enabled"])
+            return self.state()
         with self.lock:
+            if self.hardware and not self.hardware.active and action not in ("stop", "config"):
+                raise ValueError("Hardware connection closed. Close the preview and reconnect.")
+            if self.hardware and not self.hardware.ready and action not in ("stop", "measure", "config"):
+                raise ValueError("Complete hardware centering before measuring or starting motion.")
             expected = data.get("expected_controls")
             if "expected_controls" in data:
                 if type(expected) is not int or expected != self.control_revision:
@@ -335,7 +418,14 @@ class Playback:
                         generation(data["generation"]) < max(self.barrier, self.generation)):
                     raise ValueError("This stop has been superseded")
                 self.barrier = self.generation = self._next_generation()
+                if self.hardware and self.hardware.centering:
+                    try:
+                        self.hardware.cancel_center()
+                    except Exception as exc:
+                        self.close_hardware(error=exc)
                 self._clear("measuring" if self.measurement.active else "stopped")
+                if self.hardware and self.hardware.ready:
+                    self.align_engine()
             elif action == "demo":
                 sid = secrets.token_hex(10)
                 stamp = self._next_generation()
@@ -345,13 +435,77 @@ class Playback:
             else:
                 raise ValueError("Unknown action")
             if expected is None and (old_controls != (self.mode, self.l0_only, self.measurement.active)
-                                     or action in ("demo", "stop")):
+                                     or action in ("demo", "stop")
+                                     or action == "measure" and data.get("action") == "center_all"):
                 self.control_revision += 1
             return self.state()
 
+    def write_hardware(self, targets, l0_only=False):
+        """Advance only the commanded positions confirmed by the serial sink."""
+        try:
+            positions, interval = self.hardware.send(targets, l0_only=l0_only)
+        except Exception as exc:
+            self.close_hardware(error=exc)
+            return False
+        if interval is None:
+            return False
+        self.positions = positions
+        self.last_step_ms = interval
+        self.frames += 1
+        return True
+
+    def close_hardware(self, error=None):
+        """Release the port and invalidate writes from any previous program."""
+        with self.lock:
+            if not self.hardware:
+                return
+            if error is not None:
+                self.device_error = str(error) or type(error).__name__
+            try:
+                if self.hardware.centering:
+                    self.hardware.cancel_center()
+            except Exception as exc:
+                self.device_error = str(exc) or type(exc).__name__
+            try:
+                self.hardware.close()
+            except Exception as exc:
+                self.device_error = str(exc) or type(exc).__name__
+            self.barrier = self.generation = self._next_generation()
+            self.measurement.active = False
+            self._clear("stopped")
+            self.control_revision += 1
+
+    def tick_centering(self):
+        try:
+            positions, interval = self.hardware.advance_center()
+        except Exception as exc:
+            self.close_hardware(error=exc)
+            return
+        self.positions = positions
+        if interval is not None:
+            self.last_step_ms = interval
+            self.frames += 1
+        if self.hardware.ready:
+            self.measurement.select(self.measurement.axis, self.positions)
+            self.align_engine()
+            self.measurement.save()
+            self.revision += 1
+
     def tick(self, now):
         with self.lock:
+            if self.hardware and not self.hardware.active:
+                return
+            if self.hardware and self.hardware.centering:
+                self.tick_centering()
+                return
+            if self.hardware and not self.hardware.ready:
+                return
             if self.measurement.active:
+                if self.hardware and self.manual_target is not None:
+                    targets, l0_only = self.manual_target
+                    self.write_hardware(targets, l0_only)
+                    if self.positions == targets:
+                        self.manual_target = None
                 return
             if self.cycle:
                 if self.cycle.advance(now, self.l0_only):
@@ -373,10 +527,15 @@ class Playback:
             dt = FRAME_S if self.last_tick is None else min(0.1, now-self.last_tick)
             self.last_tick = now
             targets = self.engine.step(segment, dt, l0_only=self.l0_only)
-            for axis in (("L0",) if self.l0_only else AXES):
-                self.positions[axis] = self.measurement.mapped(axis, targets[axis])
-            self.last_step_ms = max(1, round(dt*1000))
-            self.frames += 1
+            if self.hardware:
+                mapped = {axis: self.measurement.mapped(axis, targets[axis]) for axis in AXES}
+                if not self.write_hardware(mapped, self.l0_only):
+                    return
+            else:
+                for axis in (("L0",) if self.l0_only else AXES):
+                    self.positions[axis] = self.measurement.mapped(axis, targets[axis])
+                self.last_step_ms = max(1, round(dt*1000))
+                self.frames += 1
             if self.first_frame_at is None:
                 self.first_frame_at = time.time()
 
@@ -461,21 +620,30 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             self.send_error(415)
             return
+        closing = action == "close" and trusted
         try:
             size = int(self.headers.get("Content-Length", "-1"))
             if not 0 <= size <= MAX_COMMAND_BYTES:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(size))
-            if action == "close" and trusted:
-                self.send_json({"active": False})
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
-                return
-            self.send_json(self.server.playback.command(action, payload))
+            if closing:
+                self.server.playback.close_hardware()
+                result = {"active": False}
+            else:
+                result = self.server.playback.command(action, payload)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             self.send_json({"error": str(exc)}, 400)
+        except OSError:
+            self.send_json({"error": "Could not update preview settings."}, 500)
+        else:
+            try:
+                self.send_json(result)
+            finally:
+                if closing:
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
 
 
-def serve(session, descriptor):
+def serve(session, descriptor, hardware=None):
     handoff = json.loads(os.environ.pop("OSR_LAB_IDLE_HANDOFF", "null"))
     port = handoff["port"] if handoff else 0
     server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
@@ -483,29 +651,45 @@ def serve(session, descriptor):
     server.authority = "127.0.0.1:" + str(server.server_port)
     server.origin = "http://" + server.authority
     server.key = secrets.token_hex(24)
-    server.playback = Playback(session, descriptor.with_name("measurement.json"))
-    if handoff:
-        server.playback.restore_idle(handoff["snapshot"])
-    meta = dict(url=server.origin, key=server.key, session=session)
-    tmp = descriptor.with_suffix(".tmp")
-    tmp.write_text(json.dumps(meta), encoding="utf-8")
-    tmp.replace(descriptor)
     halt = threading.Event()
+    sink = worker = meta = None
 
     def animate():
         while not halt.wait(FRAME_S):
-            server.playback.tick(time.monotonic())
-
-    worker = threading.Thread(target=animate, daemon=True)
-    worker.start()
+            try:
+                server.playback.tick(time.monotonic())
+            except Exception as exc:
+                if not sink:
+                    raise
+                server.playback.close_hardware(error=exc)
+                return
     try:
+        settings = descriptor.with_name(
+            "hardware-measurement.json" if hardware else "measurement.json")
+        if hardware:
+            limits = Measurement(settings).limits if settings.is_file() else None
+            sink = HardwareSink.open(**hardware, limits=limits)
+        server.playback = Playback(session, settings, sink)
+        if handoff:
+            server.playback.restore_idle(handoff["snapshot"])
+        meta = dict(url=server.origin, key=server.key, session=session)
+        tmp = descriptor.with_suffix(".tmp")
+        tmp.write_text(json.dumps(meta), encoding="utf-8")
+        tmp.replace(descriptor)
+        worker = threading.Thread(target=animate, daemon=True)
+        worker.start()
         server.serve_forever(poll_interval=0.1)
     finally:
         halt.set()
-        worker.join()
-        server.server_close()
-        if read_descriptor(descriptor) == meta:
-            descriptor.unlink(missing_ok=True)
+        if worker:
+            worker.join()
+        try:
+            if sink:
+                sink.close()
+        finally:
+            server.server_close()
+            if meta and read_descriptor(descriptor) == meta:
+                descriptor.unlink(missing_ok=True)
 
 
 def read_descriptor(path):
@@ -541,15 +725,28 @@ def running(descriptor, session):
     return None
 
 
-def start(session, path):
+def start(session, path, hardware=None):
     descriptor = path / "preview.json"
     with launch_lock(path / "launch.lock"):
         meta = running(descriptor, session)
         env = os.environ.copy()
         if meta:
+            snapshot = request(meta)
+            existing_hardware = snapshot.get("target") == "hardware"
+            if hardware and not existing_hardware:
+                raise ValueError("Close the current simulator before connecting hardware, "
+                                 "or start a new conversation.")
+            if existing_hardware:
+                if hardware:
+                    port = hardware["port"]
+                    if port.casefold() not in ("auto", str(snapshot["port"]).casefold()):
+                        raise ValueError("Close the current hardware connection before changing ports.")
+                    mm_total = hardware["mm_total"]
+                    if mm_total is not None and mm_total != snapshot.get("mm_total"):
+                        raise ValueError("Close the current hardware connection before changing travel.")
+                return meta
             if request(meta, "ping").get("version", 1) >= HOST_VERSION:
                 return meta
-            snapshot = request(meta)
             if snapshot["phase"] == "playing" or snapshot.get("measurement", {}).get("active"):
                 return meta
             env["OSR_LAB_IDLE_HANDOFF"] = json.dumps({
@@ -564,19 +761,36 @@ def start(session, path):
                 raise ValueError("旧版模拟器仍在退出，请稍后重试。")
         cmd = [sys.executable, "-B", str(Path(__file__).resolve()),
                "--session", session, "serve"]
+        if hardware:
+            port, mm_total = hardware["port"], hardware["mm_total"]
+            if port.casefold() != "sim" and mm_total is None:
+                raise ValueError("Measure full L0 travel before connecting hardware.")
+            if mm_total is None:
+                mm_total = 50.0
+            cmd.extend(["--hardware", "--port", port, "--mm-total", str(mm_total)])
+            if hardware["confirmed_center"]:
+                cmd.append("--centered")
+            if hardware["bridge_path"] is not None:
+                cmd.extend(["--bridge-path", str(hardware["bridge_path"])])
         log = path / "preview.log"
         with log.open("w", encoding="utf-8") as output:
             host = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=output,
                                     stderr=output, close_fds=True, env=env,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                     start_new_session=os.name != "nt")
-        for _ in range(50):
+        for _ in range(150 if hardware else 50):
             meta = running(descriptor, session)
             if meta:
                 return meta
             if host.poll() is not None:
                 break
             time.sleep(0.1)
+        if host.poll() is None:
+            host.terminate()
+            host.wait(timeout=5)
+        detail = log.read_text(encoding="utf-8", errors="replace").strip()
+        if detail:
+            raise ValueError("Preview did not start: " + detail.splitlines()[-1])
         raise ValueError(f"Preview did not start. Details in {log}")
 
 
@@ -584,17 +798,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", required=True)
     actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
-               "cycle_append", "cycle_patch", "stop", "close", "demo", "serve")
+               "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve")
     parser.add_argument("action", choices=actions)
     parser.add_argument("payload", nargs="?", default="{}")
     parser.add_argument("--open", action="store_true", dest="open_browser")
+    parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--port")
+    parser.add_argument("--mm-total", type=float)
+    parser.add_argument("--centered", action="store_true")
+    parser.add_argument("--bridge-path", type=Path)
     args = parser.parse_args()
+    hardware = None
+    if args.hardware:
+        if args.action not in ("start", "serve"):
+            parser.error("--hardware can only be used to start a preview.")
+        port = args.port if args.port is not None else "auto"
+        hardware = dict(port=port, mm_total=args.mm_total,
+                        confirmed_center=args.centered, bridge_path=args.bridge_path)
+        if args.action == "serve" and port.casefold() == "sim" and hardware["mm_total"] is None:
+            hardware["mm_total"] = 50.0
+    elif (args.port is not None or args.mm_total is not None or args.centered
+          or args.bridge_path is not None):
+        parser.error("Hardware connection options require --hardware.")
     path = session_dir(args.session)
     descriptor = path / "preview.json"
     if args.action == "serve":
-        serve(args.session, descriptor)
+        serve(args.session, descriptor, hardware)
         return
-    meta = (start(args.session, path) if args.action == "start"
+    meta = (start(args.session, path, hardware) if args.action == "start"
             else running(descriptor, args.session))
     if not meta:
         if args.action not in ("status", "close", "stop"):

@@ -1,13 +1,15 @@
 ---
 name: osr-motion-lab
-description: Preview four motion modules on a local six-axis SR6 simulator from Codex, OpenCode or another agent with Python access.
+description: Drive four motion modules through the local six-axis Motion Lab preview or a compatible, calibrated USB device from Codex, OpenCode or another agent with Python access.
 ---
 
 Read the preview's current mode before deciding how to respond. Use the language the user requests, or the language of their current message. Give a brief visible reply first, then submit your decision. The preview runs in its own process, so the chat can accept the next message while motion continues. OpenCode offers the `/osr-motion-lab` adapter. In Codex and other local agents, use the Python interface below with your own motion decisions.
 
 ## Direct Python interface
 
-From this skill directory run `python src/lab.py --session ID ACTION [JSON]`. Supply one stable, unique ID per conversation. Use the same ID across turns, either the host conversation ID or a generated UUID saved by the integration. Pass each JSON payload as one argument using a JSON serializer. This interface requires only Python's standard library.
+From this skill directory run `python src/lab.py --session ID ACTION [JSON]`. Supply one stable, unique ID per conversation. Use the same ID across turns, either the host conversation ID or a generated UUID saved by the integration. Pass each JSON payload as one argument using a JSON serializer. The simulator uses Python's standard library. Physical output requires pyserial.
+
+For a user-requested hardware connection, use the same interface with `start --hardware --port auto --mm-total MEASURED_MM --open`. Use the user's measured L0 travel. Firmware must advertise all six supported axes. Hardware starts in manual measurement mode; let the user explicitly request centering in the preview and perform calibration. Use `--centered` only if the user confirms all six calibrated midpoint positions. Wait for measurement to end before automatic playback. A software-only test may use `--hardware --port SIM`. Both targets use the module parameters and control rules below. Hardware reports software command positions and applies a bounded serial output rate. `stop` holds the last position and `close` releases the serial port.
 
 1. Read `status`. If the published Windows hardware bridge is present, check its `--session ID --status` before starting a preview for that conversation. Use one target per conversation. Use `start` to open a preview service and retrieve its URL. Add `--open` only to open the browser for the user.
 2. Read `mode`, `phase`, `l0_only`, `measurement.active`, `control_revision` and the current tracks from `status`. Honor manual control and any stop. Include the observed `control_revision` as `expected_controls` in each program write, including `seal`. When a write is rejected after a control change, discard the stale decision. Use `config` with `mode` (`semantic` or `free`) or a Boolean `l0_only` to apply the user's explicit control changes, then read the returned revision.

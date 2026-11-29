@@ -1,0 +1,438 @@
+"""Bounded T-Code output for the Motion Lab's existing six-axis engine.
+
+Coordinates are commanded targets. After connection, a physical device with
+unknown position needs an explicit, slow centering request before normal
+motion can start. The measured L0 travel determines its software speed cap.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Mapping
+import importlib.util
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from types import MappingProxyType
+
+from motion import AXES, LIMIT, _coupling_gains
+
+
+INTERVAL_MS = 25
+MAX_STEP = 80
+SPEED_MM_S = 150.0
+BAUD = 115200
+MIN_CENTER_MS = 5000
+MAX_CENTER_MS = 30000
+
+
+def _coordinates(values):
+    if not isinstance(values, dict) or set(values) != set(AXES):
+        raise ValueError("Expected all six axis coordinates.")
+    if any(type(value) is not int or not 0 <= value <= LIMIT
+           for value in values.values()):
+        raise ValueError("Axis coordinates must be 0–9999 integers.")
+    return values
+
+
+def _ranges(values):
+    if not isinstance(values, Mapping) or set(values) != set(AXES):
+        raise ValueError("All six working ranges are required.")
+    result = {}
+    for axis, bounds in values.items():
+        if (not isinstance(bounds, (tuple, list)) or len(bounds) != 2
+                or any(type(value) is not int for value in bounds)
+                or not 0 <= bounds[0] < bounds[1] <= LIMIT):
+            raise ValueError(f"Invalid working range for {axis}.")
+        # An axis with a range of one coordinate cannot represent an integer
+        # midpoint inside the narrowest L0 coupling envelope.
+        if axis in ("L1", "L2", "R1", "R2") and bounds[1] - bounds[0] < 2:
+            raise ValueError(f"The range for {axis} must include its midpoint.")
+        result[axis] = tuple(bounds)
+    return result
+
+
+def _clamp(value, bounds):
+    return min(bounds[1], max(bounds[0], value))
+
+
+def _transport(bridge_path=None):
+    """Reuse the existing serial inventory and D1 version validation."""
+    if bridge_path is None:
+        package = os.environ.get("OSR_V4_LIVE_PACKAGE")
+        root = (Path(package) if package else
+                Path(__file__).resolve().parents[2] / "osr-love-bridge-v4")
+        bridge_path = root / "src" / "osr_bridge_v4.py"
+    path = Path(bridge_path).resolve()
+    if not path.is_file():
+        raise ValueError("Cannot locate the compatible serial transport.")
+    spec = importlib.util.spec_from_file_location("_osr_v4_transport", path)
+    module = importlib.util.module_from_spec(spec)
+    # The transport defines dataclasses. The loader must register the module
+    # before executing it so annotation resolution works on current Python.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _open_serial(transport, requested):
+    name = transport.resolve_port(requested)
+    # Windows serial ports are exclusively opened by pyserial. Request an
+    # exclusive lock explicitly on POSIX as well.
+    options = {} if os.name == "nt" else {"exclusive": True}
+    link = transport.serial.Serial(
+        None, BAUD, timeout=.25, write_timeout=.25, **options)
+    try:
+        link.dtr = False
+        link.rts = False
+        link.port = name
+        link.open()
+        link.reset_input_buffer()
+        firmware = transport.verify_version(link)
+        return link, firmware
+    except BaseException:
+        link.close()
+        raise
+
+
+def _axis_ranges(link):
+    """Require every position axis to be advertised by the D2 query."""
+    link.reset_input_buffer()
+    if link.write(b"D2\n") != 3:
+        raise OSError("Incomplete D2 query.")
+    deadline = time.monotonic() + 3.0
+    pattern = rb"([LR][012])\s+(\d{1,4})\s+(\d{1,4})(?:\s+[^\r\n]+)?"
+    result = {}
+    while time.monotonic() < deadline:
+        response = link.readline(256).strip()
+        match = re.fullmatch(pattern, response)
+        if not match:
+            continue
+        axis = match[1].decode("ascii")
+        bounds = tuple(map(int, match.groups()[1:]))
+        if axis in result and result[axis] != bounds:
+            raise ValueError(f"Conflicting D2 ranges for {axis}.")
+        result[axis] = bounds
+        if set(result) == set(AXES):
+            return _ranges(result)
+    missing = [axis for axis in AXES if axis not in result]
+    raise ValueError("Device did not advertise all six position axes. "
+                     + ", ".join(missing))
+
+
+class SimulatedPort:
+    """A serial sink for an explicitly requested SIM session."""
+
+    port = "SIM"
+    osr_firmware = "SIM: T-Code v0.4"
+
+    def __init__(self):
+        self.is_open = True
+        self.frames = deque(maxlen=2048)
+
+    def write(self, data):
+        if not self.is_open:
+            raise OSError("Simulation port is closed.")
+        self.frames.append(data)
+        return len(data)
+
+    def close(self):
+        self.is_open = False
+
+
+class HardwareSink:
+    """Send bounded positions at a fixed interval; never open an active move."""
+
+    def __init__(self, link, firmware, ranges, mm_total, *, device_ranges=None,
+                 confirmed_center=True, clock=time.monotonic):
+        if (type(mm_total) not in (int, float) or not math.isfinite(mm_total)
+                or mm_total <= 0):
+            raise ValueError("Measured full L0 travel must be positive.")
+        # An interval must permit at least one integer step within the speed
+        # ceiling, otherwise the coordinate representation is too coarse.
+        working = _ranges(ranges)
+        self.device_ranges = MappingProxyType(_ranges(device_ranges or working))
+        if any(low < self.device_ranges[axis][0]
+               or high > self.device_ranges[axis][1]
+               for axis, (low, high) in working.items()):
+            raise ValueError("Working ranges exceed the advertised device bounds.")
+        stroke_span = working["L0"][1] - working["L0"][0]
+        self.calibrated_span = stroke_span
+        self.mm_total = mm_total
+        step = self._stroke_step(working)
+        if step < 1:
+            raise ValueError("Full L0 travel exceeds this controller's step resolution.")
+        self.link = link
+        self.port, self.firmware = link.port, firmware
+        self.ranges = MappingProxyType(working)
+        self.positions = {
+            axis: round((low + high) / 2)
+            for axis, (low, high) in self.ranges.items()
+        }
+        self.active = True
+        self.ready = confirmed_center is True
+        self._center_stage = None
+        self._center_intervals = None
+        self.last_tcode = ""
+        self.clock = clock
+        self.next_frame = float("-inf")
+        self.step = dict.fromkeys(AXES, MAX_STEP)
+        self.step["L0"] = min(MAX_STEP, step)
+
+    @classmethod
+    def open(cls, port, mm_total, *, confirmed_center=False, limits=None,
+             bridge_path=None):
+        if not isinstance(port, str) or not port.strip():
+            raise ValueError("A hardware port is required.")
+        if type(confirmed_center) is not bool:
+            raise ValueError("Centered confirmation must be a Boolean.")
+        if (type(mm_total) not in (int, float) or not math.isfinite(mm_total)
+                or mm_total <= 0):
+            raise ValueError("Measured full L0 travel must be positive.")
+        requested = _ranges(limits) if limits is not None else None
+        if port.casefold() == "sim":
+            link = SimulatedPort()
+            firmware = link.osr_firmware
+            advertised = dict.fromkeys(AXES, (0, LIMIT))
+        else:
+            link, firmware = _open_serial(_transport(bridge_path), port)
+            try:
+                advertised = _axis_ranges(link)
+            except BaseException:
+                link.close()
+                raise
+        try:
+            effective = advertised
+            if requested is not None:
+                effective = {
+                    axis: (max(advertised[axis][0], requested[axis][0]),
+                           min(advertised[axis][1], requested[axis][1]))
+                    for axis in AXES
+                }
+            return cls(link, firmware, effective, mm_total,
+                       device_ranges=advertised,
+                       confirmed_center=confirmed_center)
+        except BaseException:
+            link.close()
+            raise
+
+    def _envelope(self, stroke, ranges=None):
+        ranges = self.ranges if ranges is None else ranges
+        low, high = ranges["L0"]
+        translation, tilt = _coupling_gains((stroke - low) / (high - low))
+        bounds = dict(ranges)
+        for axis, gain in (("L1", translation), ("L2", translation),
+                           ("R1", tilt), ("R2", tilt)):
+            low, high = bounds[axis]
+            half = (high - low) / 2 * min(1, gain)
+            center = (low + high) / 2
+            bounds[axis] = (math.ceil(center - half - 1e-9),
+                            math.floor(center + half + 1e-9))
+        return bounds
+
+    def _stroke_step(self, ranges):
+        span = min(self.calibrated_span, ranges["L0"][1] - ranges["L0"][0])
+        return math.floor(min(MAX_STEP, INTERVAL_MS / 1000
+                              * SPEED_MM_S * span / self.mm_total))
+
+    def set_ranges(self, limits):
+        """Adopt calibrated ranges while holding the last commanded pose.
+
+        The D2-advertised device bounds and the initial millimetres-per-code
+        calibration remain independent of later working-range edits.
+        """
+        if not self.active:
+            raise OSError("Hardware connection is closed.")
+        if not self.ready:
+            raise ValueError("Complete hardware centering before calibrating ranges.")
+        proposed = _ranges(limits)
+        for axis, (low, high) in proposed.items():
+            device_low, device_high = self.device_ranges[axis]
+            if low < device_low or high > device_high:
+                raise ValueError(f"Calibrated range for {axis} exceeds the device's D2 bounds.")
+            if not low <= self.positions[axis] <= high:
+                raise ValueError(f"Calibrated range for {axis} excludes the current commanded position.")
+        envelope = self._envelope(self.positions["L0"], proposed)
+        for axis in AXES[1:]:
+            if not envelope[axis][0] <= self.positions[axis] <= envelope[axis][1]:
+                raise ValueError(f"Calibrated range for {axis} violates the current L0 coupling envelope.")
+        step = self._stroke_step(proposed)
+        if step < 1:
+            raise ValueError("Calibrated L0 range is too narrow for the configured speed ceiling.")
+        self.ranges = MappingProxyType(proposed)
+        self.step["L0"] = step
+
+    def _stroke_with_fixed_auxiliary(self, desired):
+        """Find the nearest permitted stroke without changing other axes.
+
+        Coupling widths are piecewise concave, so feasible stroke positions
+        form an interval containing the existing commanded position.
+        """
+        start = self.positions["L0"]
+        direction = 1 if desired >= start else -1
+        lo, hi = 0, abs(desired - start)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            bounds = self._envelope(start + direction * mid)
+            if all(bounds[a][0] <= self.positions[a] <= bounds[a][1]
+                   for a in AXES[1:]):
+                lo = mid
+            else:
+                hi = mid - 1
+        return start + direction * lo
+
+    def constrain_target(self, targets, l0_only=False):
+        """Apply fixed ranges and the L0-dependent software envelope."""
+        values = _coordinates(targets)
+        stroke = _clamp(values["L0"], self.ranges["L0"])
+        if l0_only:
+            return dict(self.positions, L0=self._stroke_with_fixed_auxiliary(stroke))
+        bounds = self._envelope(stroke)
+        return {axis: _clamp(values[axis], bounds[axis]) for axis in AXES}
+
+    def _slew(self, target, l0_only):
+        delta = {a: target[a] - self.positions[a] for a in AXES}
+        fraction = min([1.0] + [self.step[a] / abs(d)
+                                for a, d in delta.items() if d])
+        candidate = {a: self.positions[a] + math.trunc(d * fraction)
+                     for a, d in delta.items()}
+        # A common interpolation fraction preserves the envelope in continuous
+        # coordinates. Reduce L0 travel if quantization makes any auxiliary
+        # range infeasible within its own per-frame step budget.
+        stroke = candidate["L0"]
+        while True:
+            bounds = self._envelope(stroke)
+            for axis in AXES[1:]:
+                step = 0 if l0_only else self.step[axis]
+                low, high = bounds[axis]
+                bounds[axis] = (max(low, self.positions[axis] - step),
+                                min(high, self.positions[axis] + step))
+            if all(lo <= hi for lo, hi in bounds.values()):
+                candidate["L0"] = stroke
+                return {a: _clamp(candidate[a], bounds[a]) for a in AXES}
+            start = self.positions["L0"]
+            if stroke == start:
+                raise ValueError("Current coordinates lie outside the physical envelope.")
+            stroke += (1 if stroke < start else -1)
+
+    @property
+    def centering(self):
+        return self._center_stage is not None
+
+    @property
+    def centering_phase(self):
+        if self._center_stage in ("pending", "auxiliary"):
+            return "auxiliary"
+        return self._center_stage
+
+    def _write_bytes(self, data):
+        try:
+            if self.link.write(data) != len(data):
+                raise OSError("Incomplete hardware motion frame.")
+        except Exception:
+            # A partial command or serial failure invalidates position
+            # assumptions and cannot be followed by another command.
+            self.active = self.ready = False
+            self._center_stage = self._center_intervals = None
+            try:
+                self.link.close()
+            except Exception:
+                pass
+            raise
+
+    def _dispatch(self, candidate, axes, interval):
+        line = " ".join(f"{axis}{candidate[axis]:04d}I{interval}"
+                        for axis in axes) + "\n"
+        data = line.encode("ascii")
+        self._write_bytes(data)
+        self.positions = candidate
+        self.last_tcode = line
+        # Wait out the entire interval from successful dispatch. Never catch
+        # up missed frames after a stalled engine tick or write.
+        self.next_frame = self.clock() + interval / 1000 + len(data) * 10 / BAUD
+        return dict(self.positions), interval
+
+    def send(self, targets, *, l0_only=False):
+        """Return last dispatched positions and an interval, if a frame sent."""
+        if not self.active:
+            raise OSError("Hardware connection is closed.")
+        if not self.ready or self.centering:
+            raise ValueError("Complete hardware centering before moving.")
+        target = self.constrain_target(targets, l0_only)
+        if self.clock() < self.next_frame:
+            return dict(self.positions), None
+        candidate = self._slew(target, l0_only)
+        if candidate == self.positions:
+            return dict(self.positions), None
+        axes = ("L0",) if l0_only else AXES
+        return self._dispatch(candidate, axes, INTERVAL_MS)
+
+    def _center_pose(self):
+        return {a: round(sum(self.ranges[a]) / 2) for a in AXES}
+
+    def begin_center(self):
+        """Queue an explicit midpoint move; dispatch occurs on engine ticks."""
+        if not self.active:
+            raise OSError("Hardware connection is closed.")
+        if self.centering:
+            return
+        center = self._center_pose()
+        # Without position feedback, a device may be anywhere in the full
+        # protocol range. Allow for its entire possible path even if the
+        # selected working ranges are narrower.
+        distance = {a: max(center[a], LIMIT - center[a]) for a in AXES}
+        auxiliary_ms = max(MIN_CENTER_MS, math.ceil(
+            max(distance[a] for a in AXES[1:]) * INTERVAL_MS / MAX_STEP))
+        stroke_ms = max(MIN_CENTER_MS, math.ceil(
+            distance["L0"] * INTERVAL_MS / MAX_STEP),
+            math.ceil(distance["L0"] * self.mm_total / self.calibrated_span
+                      / SPEED_MM_S * 1000))
+        if stroke_ms > MAX_CENTER_MS:
+            raise ValueError("Calibrated L0 centering exceeds the permitted interval.")
+        self._center_intervals = (auxiliary_ms, stroke_ms)
+        self._center_stage = "pending"
+        self.ready = False
+
+    def advance_center(self):
+        """Advance the explicit centering sequence independently of AI motion."""
+        if not self.active:
+            raise OSError("Hardware connection is closed.")
+        if not self.centering or self.clock() < self.next_frame:
+            return dict(self.positions), None
+        center = self._center_pose()
+        if self._center_stage == "pending":
+            candidate = dict(center, L0=self.positions["L0"])
+            result = self._dispatch(candidate, AXES[1:], self._center_intervals[0])
+            self._center_stage = "auxiliary"
+            return result
+        if self._center_stage == "auxiliary":
+            result = self._dispatch(center, ("L0",), self._center_intervals[1])
+            self._center_stage = "stroke"
+            return result
+        self._center_stage = self._center_intervals = None
+        self.ready = True
+        return dict(self.positions), None
+
+    def cancel_center(self):
+        """Cancel an incomplete centering move and discard the pose assumption."""
+        if not self.centering:
+            return
+        self._center_stage = self._center_intervals = None
+        self.ready = False
+        self.last_tcode = ""
+        if self.active:
+            self._write_bytes(b"DSTOP\n")
+            self.next_frame = self.clock() + len(b"DSTOP\n") * 10 / BAUD
+
+    def close(self):
+        """Stop issuing motion; the last bounded interval may finish normally."""
+        if self.active:
+            try:
+                self.cancel_center()
+            finally:
+                if self.active:
+                    self.active = self.ready = False
+                    self.link.close()
