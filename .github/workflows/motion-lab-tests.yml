@@ -1,0 +1,60 @@
+name: Motion Lab tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.12", node: "22" }
+          - { os: macos-latest, python: "3.13", node: "24" }
+          - { os: windows-latest, python: "3.13", node: "24" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      LOCALAPPDATA: ${{ github.workspace }}/.test-profile
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Test simulator and mock serial output
+        run: python -B -m unittest discover -s skills/osr-motion-lab/tests -v
+      - name: Test OpenCode adapter and panel
+        run: node --test "skills/osr-motion-lab/tests/*.test.mjs"
+      - name: Check launcher and panel reuse without a browser
+        shell: python
+        run: |
+          import json
+          import subprocess
+          import sys
+
+          def launch(action):
+              command = [sys.executable, "start.py", action]
+              return json.loads(subprocess.check_output(command, timeout=30))
+
+          try:
+              first = launch("--no-open")
+              assert first["active"] and first["panel_ready"]
+              assert first["target"] == "simulator"
+              assert set(first["positions"]) == {"L0", "L1", "L2", "R0", "R1", "R2"}
+              again = launch("--no-open")
+              assert again["reused"] and again["url"] == first["url"]
+          finally:
+              launch("close")
