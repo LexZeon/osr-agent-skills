@@ -10,18 +10,45 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
-const repositoryURL = /^https:\/\/github\.com\/LexZeon\/osr-agent-skills(?:\.git)?\/?$/;
-function isRepositoryPrompt({prompt, role, metadata}) {
-  return typeof prompt?.text === "string" && repositoryURL.test(prompt.text.trim()) &&
-    [role, prompt.role, metadata?.role].every(value => value === undefined || value === "user") &&
-    !["assistant", "tool", "system", "synthetic"].includes(metadata?.source) &&
-    !prompt.files?.length && !prompt.agents?.length && !prompt.skills?.length;
+const repositoryURL = /https:\/\/github\.com\/LexZeon\/osr-agent-skills(?:\.git)?\/?/;
+const useSkill = /^(?:使用\s*这个\s*(?:skills?|技能)|use\s+(?:this\s+skills?|it))$/iu;
+function isRepositoryPrompt(event) {
+  const {prompt, role, metadata} = event;
+  if (typeof prompt?.text !== "string" ||
+      [role, prompt.role, metadata?.role].some(value => value !== undefined && value !== "user") ||
+      ["assistant", "tool", "system", "synthetic"].includes(metadata?.source) ||
+      [event, prompt].some(p => p.files?.length || p.attachments?.length || p.agents?.length || p.skills?.length)) {
+    return false;
+  }
+  const text = prompt.text.trim();
+  const link = repositoryURL.exec(text);
+  if (!link) return false;
+  if (text === link[0]) return true;
+  // Permit exactly one short instruction on one side. Keep question marks,
+  // code delimiters and unrelated URL parameters out of the launch path.
+  const before = text.slice(0, link.index).replace(/[\s，,、：:；;。.!！]+$/u, "");
+  const after = text.slice(link.index + link[0].length)
+    .replace(/^[\s，,、：:；;。.!！]+/u, "").replace(/[\s，,、：:；;。.!！]+$/u, "");
+  return before ? !after && useSkill.test(before) : useSkill.test(after);
 }
-const hostVersion = 15;
-const panelVersion = state => state.host_version >= hostVersion ? "v0.12.4" : "旧版预览";
+const hostVersion = 16;
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.5" : "旧版预览";
+function pairingError(state, profile) {
+  if (state.profile_error) return state.profile_error;
+  if (profile && (state.target !== "hardware" || !state.port || state.port === "SIM" ||
+      !state.device_connected || state.device_profile !== profile)) {
+    return "未连接指定的本机设备。";
+  }
+  return "";
+}
+const awaitingMotion = state => state.target === "hardware" && state.port !== "SIM" &&
+  state.device_connected && state.device_armed === true && !state.profile_error && !state.device_connecting &&
+  !state.device_centering && !state.measurement?.active;
 const targetLabel = state => state.usb_standby ? "模拟器 · 真机 " + state.usb_standby.port + " 只读连接 · 运动输出已锁定"
   : state.target !== "hardware" ? "模拟器 · 未连接真机"
   : state.port === "SIM" ? "模拟串口 · 未连接真机"
+  : state.device_centering ? "真机 " + state.port + " 正在回中"
+  : awaitingMotion(state) ? "真机已连接 · 等待第一条动作指令 · " + state.port
   : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
     ? " 已连接 · 待校准" : state.measurement?.active ? " 手动测量中" : " 已就绪");
 export function parseStartOptions(tokens) {
@@ -159,6 +186,8 @@ export default {
     const root = candidates.find(path => existsSync(join(path, "src", "lab.py")));
     if (!root) throw new Error("Cannot find Motion Lab. Set OSR_LAB_PACKAGE to the directory containing SKILL.md and src/lab.py.");
     const python = process.env.OSR_LAB_PYTHON || (process.platform === "win32" ? "python" : "python3");
+    // Only the installed host can opt in to a paired device, never the message.
+    const deviceProfile = process.env.OSR_LAB_PROFILE?.trim();
     const plannerURL = new URL(process.env.OSR_LAB_PLANNER_URL || "http://127.0.0.1:11434/api/chat");
     if (!["http:", "https:"].includes(plannerURL.protocol) || !loopbackHosts.includes(plannerURL.hostname) ||
         plannerURL.username || plannerURL.password) {
@@ -195,12 +224,15 @@ export default {
     const commands = new Map();
     const shortcuts = new Map();
     function create(id, record = {}) {
-      const chat = { id, checkpoint: record.checkpoint || "", excluded: new Set(record.excluded), inputs: new Set(),
+      const chat = { id, checkpoint: record.checkpoint || "", profile: record.profile || "",
+        excluded: new Set(record.excluded), inputs: new Set(),
         latest: null, job: null, dispatch: null, ready: false, error: "", timing: null, submitted: 0, firstText: null, previewURL: null };
       chats.set(id, chat);
       return chat;
     }
-    const persist = chat => ctx.storage.set(key(chat.id), { checkpoint: chat.checkpoint, excluded: [...chat.excluded] });
+    const persist = chat => ctx.storage.set(key(chat.id), {
+      checkpoint: chat.checkpoint, profile: chat.profile, excluded: [...chat.excluded],
+    });
     for (const item of (await ctx.storage.scan({ prefix: "lab/", limit: 1000 })).entries) {
       create(item.key.slice(4), item.value);
     }
@@ -248,7 +280,8 @@ export default {
       const final = messages.at(-1);
       if (!final || final.role !== "assistant" || final.id !== history.findLast(m => m.type === "assistant")?.id
           || final.id === chat.checkpoint || messages.findLast(m => m.role === "user")?.id !== latest) return;
-      if (current.measurement?.active || (current.target === "hardware" && !current.device_connected) ||
+      if (pairingError(current, chat.profile) || current.measurement?.active ||
+          (current.target === "hardware" && !current.device_connected) ||
           current.barrier_generation >= chat.submitted) {
         chat.checkpoint = final.id;
         chat.error = "";
@@ -441,14 +474,15 @@ export default {
       const profile = state.phase === "playing" ? state.current_segment?.l0 : null;
       const legSeconds = (hz, fraction = 1) => typeof hz === "number" && hz > 0 ? Number((0.5 * fraction / hz).toFixed(4)) : null;
       const manual = state.measurement?.active;
-      const unavailable = state.device_connecting || (state.target === "hardware" &&
-        (!state.device_connected || state.device_ready === false));
+      const unavailable = pairingError(state, chat.profile) || state.device_connecting || (state.target === "hardware" &&
+        (!state.device_connected || state.device_centering ||
+          (state.device_ready === false && !awaitingMotion(state))));
       const snapshot = {
         mode: state.mode, allowed_axes: state.l0_only ? ["L0"] : ["L0", "L1", "L2", "R0", "R1", "R2"],
         target: state.target || "simulator",
         device_connecting: Boolean(state.device_connecting),
         ...(state.target === "hardware" ? {device_connected: state.device_connected,
-          device_ready: state.device_ready, port: state.port} : {}),
+          device_ready: state.device_ready, device_armed: Boolean(awaitingMotion(state)), port: state.port} : {}),
         playback: state.phase, measurement: manual
           ? {manual: true, automatic_playback_paused: true, axis: state.measurement.axis, position: state.positions[state.measurement.axis]}
           : {manual: false},
@@ -466,20 +500,21 @@ export default {
       chat.mode = state.mode;
       chat.manual = Boolean(manual || unavailable);
       chat.unavailable = Boolean(unavailable);
+      chat.armed = Boolean(awaitingMotion(state));
       chat.controls = state.control_revision;
       snapshot.modules = state.current_segment || null;
       snapshot.current_base_radii = state.current_radii || null;
       chat.replyContext = "Current simulator readings: " + JSON.stringify(snapshot);
     }
     await ctx.session.hook("context", async event => {
-      const chat = chats.get(event.sessionID);
-      if (!chat) return;
       // A prompt hook cannot consume the user turn. The command has already
-      // reported its result, so keep this turn out of tools and motion planning.
+      // reported its result, including pairing failures before chat activation.
       if (shortcuts.has(event.sessionID)) {
         for (const name of Object.keys(event.tools)) delete event.tools[name];
         return;
       }
+      const chat = chats.get(event.sessionID);
+      if (!chat) return;
       const turnID = chat.latest;
       const [state, history] = await Promise.all([readPreview(chat), ctx.session.context({sessionID: chat.id})]);
       if (chat.latest !== turnID) return;
@@ -514,7 +549,8 @@ export default {
       const system = body.messages?.find(message => message.role === "system");
       const activeMode = modePolicy[chat.mode];
       const contract = [decisionGuide, activeMode, chat.unavailable ?
-        "The device is not ready. Use the reported connection and calibration state. Keep automatic playback paused." : chat.manual &&
+        "The device is not ready. Use the reported connection and calibration state. Keep automatic playback paused." : chat.armed ?
+        "The paired device is connected and waiting for the first motion request. Plan motion only when requested. Keep it stationary during questions and ordinary chat." : chat.manual &&
         "Manual measurement is active. Answer the user in this mode and keep automatic playback paused."].filter(Boolean).join("\n");
       if (system && typeof system.content === "string") system.content += "\n\n" + contract;
       else if (system && Array.isArray(system.content)) system.content.push({type: "text", text: contract});
@@ -642,7 +678,9 @@ export default {
           if (["partial", "independent"].includes(decision.choice) && decision.instruction) details.push("采用意图 " + decision.instruction);
         }
         if (chat?.error) details.push(chat.error);
-        await tell("动作模拟器状态", [panelVersion(current), targetLabel(current), current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "六轴",
+        const issue = pairingError(current, chat?.profile);
+        await tell("动作模拟器状态", [panelVersion(current), issue ? "配对未完成 · " + issue : targetLabel(current),
+          current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "六轴",
           current.measurement?.active ? "手动测量中" : current.cycling ? "各模块循环中" : current.phase,
           ...details, current.url].filter(Boolean).join(" · "));
         return;
@@ -654,9 +692,16 @@ export default {
         return;
       }
       const options = parseStartOptions(tokens);
+      const profile = !tokens.length ? deviceProfile || "" : options.hardware ? "" : chat?.profile || "";
       let state = current;
       if (!current.active || current.host_version < hostVersion || options.hardware || !tokens.length) {
         const args = tokens.length ? ["start", "--open", ...options.launch] : ["launch"];
+        if (!tokens.length && profile) {
+          if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,249}$/.test(profile)) {
+            throw new Error("OSR_LAB_PROFILE 需要已配对的本机配置名，限 1–250 个英文字母、数字、下划线和连字符，不能以连字符开头。");
+          }
+          args.push("--profile", profile);
+        }
         state = await runPython(python, join(root, "src", "lab.py"), id, args);
       }
       if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab 更新。");
@@ -665,18 +710,33 @@ export default {
         throw new Error("未能确认本聊天的 Motion Lab 面板，请重试。");
       }
       const needsLink = state.browser_opened === false;
+      const issue = pairingError(state, profile);
+      if (issue) {
+        if (chat) {
+          cancel(chat);
+          chat.latest = null;
+          chat.profile = profile;
+          await persist(chat);
+        }
+        await tell("配对未完成", ["配对未完成", issue, "动作编排已暂停。请检查连接和本机配置后重试。", state.url]
+          .filter(Boolean).join(" · "));
+        return;
+      }
       if (!chats.has(id) || !current.active) {
         cancel(chat);
         const previous = shortcutID ? [] : transcript(await ctx.session.context({ sessionID: id }));
         // An empty local request loads the model while the user opens the preview.
         const recentModel = previous.findLast(message => message.model)?.model;
         const model = plannerModel(recentModel);
-        if (!shortcutID && model) void fetch(plannerURL, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+        if (tokens.length && model) void fetch(plannerURL, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model, messages: [], stream: false }),
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(90000)]),
         }).then(reply => reply.arrayBuffer()).catch(() => {});
-        const attached = create(id, { checkpoint: shortcutID || previous.at(-1)?.id || "" });
+        const attached = create(id, { profile, checkpoint: shortcutID || previous.at(-1)?.id || "" });
         await persist(attached);
+      } else if (chat.profile !== profile) {
+        chat.profile = profile;
+        await persist(chat);
       }
       chats.get(id).previewURL = state.url;
       const {config, demo} = options;

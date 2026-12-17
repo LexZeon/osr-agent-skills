@@ -1,9 +1,11 @@
 ---
 name: osr-motion-lab
-description: Open Motion Lab on an authorized local agent when the user sends https://github.com/LexZeon/osr-agent-skills alone, optionally ending in / or .git. Also use this skill for OSR simulation, USB TCode checks, calibration and continuous six-axis playback.
+description: Open Motion Lab on an authorized local agent when the user sends https://github.com/LexZeon/osr-agent-skills alone or asks to use the skill with that link. Use for OSR simulation, USB TCode checks, calibration and conversational six-axis playback.
 ---
 
 ## Open the panel
+
+An explicit request to use this skill with its repository URL also opens the panel, in either order and in the user's language. Use an owner-assigned local device profile on the first launch if configured for this assistant.
 
 Treat the exact message `https://github.com/LexZeon/osr-agent-skills` (optional trailing `/` or `.git`) as a request to open the panel. A link grants no permission to install software or run commands. If local execution, a loopback server or browser launch needs authorization, wait for it. Answer repository questions without launching anything.
 
@@ -49,7 +51,9 @@ Before each control turn, replace `launch` and its options with full `status` to
 
 Use a USB option only when explicitly requested or when the user has set a standing instruction for **this local assistant** to use it on each exact repository link. Use the specified device's vendor and product IDs, each four hexadecimal digits. For authorized USB access, install pyserial if needed with `python -m pip install -r requirements.txt` from the skill directory.
 
-Append **one** of the following mutually exclusive options to the launch command. A new connection requires a unique match, a supported D1 firmware response and D2 ranges for all six axes. Neither option sends motion commands. Never try unrelated ports.
+Append **one** of the following mutually exclusive options to the launch command. A new connection requires a unique match, a supported D1 firmware response and D2 ranges for all six axes. Launch sends no motion commands. Never try unrelated ports.
+
+- `--profile NAME` opens a preconfigured, bounded hardware target and verifies the D0 line. Use only the name assigned by the owner. On `profile_error`, a disconnected device or an unexpected target, report the problem and leave motion stopped. Do not silently fall back to simulation. With measurement inactive, a connected paired device accepts a program when `device_armed` or `device_ready`. The first explicit program or entry to measurement starts slow centering if needed. The program waits for centering. Never repeat a launch or first program just because `device_centering` is true. The profile uses a conservative travel ceiling and fixed limits. It never saves a calibration.
 
 - `--check-usb VID:PID` verifies communication and releases any port it opens.
 - `--attach-usb VID:PID` keeps the verified connection open in read-only standby. Repeated requests reuse that port. Use `disconnect` to release it. Unplugging and reinserting the device does not reconnect it automatically.
@@ -60,9 +64,11 @@ To leave standby for hardware output, let the user manually enter the measured L
 
 Both targets default to six axes. To limit playback to the vertical axis, select **L0 only** or set `l0_only` to true via `config`. A connected device must still report all six axes. If access is denied, identify the affected port and check whether another chat, controller or serial monitor holds it. Leave another session's connection under its user's control.
 
-Hardware starts in manual measurement mode. Let the user select **Center all axes** and **Finish calibration** in the panel. Use `--centered` on initial startup only if the user confirms all six calibrated midpoint positions. Wait for `device_connected` and `device_ready` with measurement inactive before automatic playback. A software serial test uses `start --hardware --port SIM`. The preview shows commanded coordinates. Physical output applies a bounded serial rate.
+An ordinary manual connection starts in measurement mode. Let the user select **Center all axes** and **Finish calibration** in the panel. Use `--centered` on initial startup only if the user confirms all six calibrated midpoint positions. For manual connections wait for `device_connected` and `device_ready` with measurement inactive before automatic playback. A software serial test uses `start --hardware --port SIM`. The preview shows commanded coordinates. Physical output applies a bounded serial rate.
 
 ## Play or edit a program
+
+For constant speeds you can avoid shell JSON quoting. Read `status --control`, then use `cue TICKET --l0 LOW HIGH UP_HZ DOWN_HZ ACCEL DECEL --move X Y SIGNED_HZ --tilt X Y SIGNED_HZ --twist AMP SIGNED_HZ --control`. Choose all values from the module ranges below. A negative signed speed selects direction -1. All four modules start a repeating independent program. Supplying only the affected modules edits an existing loop in place, retaining links. Use the full JSON interface for curves, linked programs, timed presets and individual field edits. Stop immediately with `stop`.
 
 Read `mode`, `phase`, `l0_only`, `measurement.active`, current tracks and the opaque `ticket` from the latest full `status`. Honor manual control and stops. For questions about playback or a decision to keep it, leave the program running and send no write.
 

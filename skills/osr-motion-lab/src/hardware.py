@@ -24,6 +24,7 @@ except ImportError:
     serial = list_ports = None
 
 from motion import AXES, LIMIT, _coupling_gains
+from paired import verify_identity
 
 
 INTERVAL_MS = 25
@@ -245,6 +246,13 @@ def usb_pair(value):
     return tuple(int(part, 16) for part in value.split(":"))
 
 
+def _link_online(link):
+    try:
+        return link is not None and link.is_open and link.in_waiting >= 0
+    except OSError:
+        return False
+
+
 class UsbStandby:
     """Hold a verified port independently of the motion engine."""
 
@@ -260,13 +268,7 @@ class UsbStandby:
                     device_ranges=self.ranges.copy())
 
     def online(self):
-        if self._link is None or not self._link.is_open:
-            return False
-        try:
-            # Detect removal through the open driver handle, without writing.
-            return self._link.in_waiting >= 0
-        except OSError:
-            return False
+        return _link_online(self._link)
 
     def close(self):
         link, self._link = self._link, None
@@ -278,6 +280,37 @@ class UsbStandby:
             raise ValueError("The read-only USB connection was lost.")
         sink = HardwareSink.from_verified(self._link, self.firmware, self.ranges,
                                           travel, limits=limits)
+        self._link = None
+        return sink
+
+    def transfer_profile(self, profile):
+        """Keep the verified handle and its physical scale, narrow the working range."""
+        if self.selector != usb_pair(profile["usb"]) or not self.online():
+            raise ValueError("The paired USB controller is unavailable.")
+        # D2 may still be streaming accessory axes after R2. Wait for a
+        # quiet interval before clearing RX and issuing a distinct D0 query.
+        timeout = self._link.timeout
+        try:
+            self._link.timeout = 0.08
+            for _ in range(12):
+                if not self._link.read(512):
+                    break
+            else:
+                raise ValueError("D2 response did not end before identity check.")
+        finally:
+            self._link.timeout = timeout
+        verify_identity(self._link, self.firmware, profile)
+        sink = HardwareSink.from_verified(
+            self._link, self.firmware, self.ranges, profile["travel_ceiling_mm"])
+        offset = profile["max_offset"]
+        bounds = {a: (p - offset, p + offset) for a, p in sink.positions.items()}
+        if any(lo < self.ranges[a][0] or hi > self.ranges[a][1]
+               for a, (lo, hi) in bounds.items()):
+            raise ValueError("Paired window exceeds controller limits.")
+        # The travel ceiling applies to the entire D2 span, not this window.
+        sink.ranges = MappingProxyType(_ranges(bounds))
+        sink.step = {a: min(profile["max_step"], v) for a, v in sink.step.items()}
+        sink.profile_max_offset = offset
         self._link = None
         return sink
 
@@ -337,6 +370,7 @@ class HardwareSink:
             raise ValueError("Working ranges exceed the advertised device bounds.")
         stroke_span = working["L0"][1] - working["L0"][0]
         self.calibrated_span = stroke_span
+        self.profile_max_offset = None
         self.mm_total = mm_total
         step = self._stroke_step(working)
         if step < 1:
@@ -415,6 +449,8 @@ class HardwareSink:
         The D2-advertised device bounds and the initial millimetres-per-code
         calibration remain independent of later working-range edits.
         """
+        if self.profile_max_offset is not None:
+            raise ValueError("A paired device's working window is fixed.")
         if not self.active:
             raise OSError("Hardware connection is closed.")
         if not self.ready:
@@ -513,6 +549,18 @@ class HardwareSink:
             except Exception:
                 pass
             raise
+
+    def verify_online(self):
+        """Fail closed without writing to a lost USB handle."""
+        if self.port != "SIM" and not _link_online(self.link):
+            self.active = self.ready = False
+            self._center_stage = self._center_intervals = None
+            self.last_tcode = ""
+            try:
+                self.link.close()
+            except OSError:
+                pass
+            raise OSError("USB serial connection lost. Reconnect and recalibrate.")
 
     def _dispatch(self, candidate, axes, interval):
         line = " ".join(f"{axis}{candidate[axis]:04d}I{interval}"

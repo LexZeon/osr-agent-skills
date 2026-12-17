@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title data-i18n="page.title">OSR Motion Lab</title>
-  <link rel="stylesheet" href="./app.css?v=0.12.4">
-  <script defer src="./ui-strings.js?v=0.12.4"></script>
-  <script defer src="./runtime-strings.js?v=0.12.4"></script>
-  <script defer src="./locale.js?v=0.12.4"></script>
+  <link rel="stylesheet" href="./app.css?v=0.12.5">
+  <script defer src="./ui-strings.js?v=0.12.5"></script>
+  <script defer src="./runtime-strings.js?v=0.12.5"></script>
+  <script defer src="./locale.js?v=0.12.5"></script>
   <script defer src="./vendor/osr-emulator.js"></script>
-  <script defer src="./app.js?v=0.12.4"></script>
+  <script defer src="./app.js?v=0.12.5"></script>
 </head>
 <body>
   <main class="motion-page">
@@ -48,7 +48,9 @@
           <div id="hardware-notice" class="hardware-notice" hidden>
             <strong id="hardware-status" role="status"></strong>
             <span id="hardware-display-note"></span>
+            <span id="profile-limit"></span>
           </div>
+          <p id="profile-error" class="error" role="alert" hidden></p>
           <form id="device-form">
             <label for="device-port" data-i18n="device.port">Serial port</label>
             <div class="device-port-row">
@@ -80,7 +82,7 @@
             <dl class="device-properties">
               <dt data-i18n="device.firmware">Firmware</dt><dd id="device-firmware"></dd>
               <dt data-i18n="device.baud">Baud rate</dt><dd>115200</dd>
-              <dt data-i18n="device.travel">Measured L0 full travel</dt><dd id="device-connected-travel"></dd>
+              <dt id="device-connected-travel-label"></dt><dd id="device-connected-travel"></dd>
             </dl>
             <div id="hardware-centering" class="hardware-centering" hidden>
               <p id="hardware-centering-status" role="status"></p>
@@ -91,8 +93,8 @@
               <summary data-i18n="device.ranges">Device-reported axis ranges</summary>
               <dl id="device-ranges" class="device-properties"></dl>
             </details>
-            <button id="device-disconnect" class="quiet" type="button" data-i18n="device.disconnect">Disconnect</button>
           </div>
+          <button id="device-disconnect" class="quiet" type="button" hidden disabled data-i18n="device.disconnect">Disconnect</button>
           <p id="device-update-note" class="device-note" data-i18n="device.hostOlder" hidden>Close and reopen this preview with the updated command to use device connection here.</p>
           <p id="device-feedback" class="error" role="alert" hidden></p>
         </section>
@@ -136,6 +138,7 @@
             </div>
             <input id="measure-range" type="range" min="0" max="9999" step="1" value="5000">
             <div class="range-ends" aria-hidden="true"><span id="measure-min">0</span><span id="measure-max">9999</span></div>
+            <p class="measure-note" id="measure-output" hidden></p>
             <label class="live-send"><input id="measure-live" type="checkbox" checked><span data-i18n="measure.live">Send while dragging</span></label>
             <div class="measure-buttons">
               <button type="button" id="measure-send" data-i18n="measure.send">Send position</button>

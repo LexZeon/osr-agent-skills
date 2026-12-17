@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 from hardware import HardwareSink
-from lab import Playback, main, read_descriptor, request, serve, session_dir
+from lab import Playback, main, panel_summary, read_descriptor, request, serve, session_dir
 
 
 class HardwarePlaybackTest(unittest.TestCase):
@@ -45,6 +45,41 @@ class HardwarePlaybackTest(unittest.TestCase):
     def advance(self, player, seconds=0.1):
         self.now += seconds
         player.tick(self.now)
+
+    def test_centering_is_distinct_from_completed_calibration(self):
+        player = self.player(ready=True)
+        self.assertFalse(panel_summary(player.state())["calibration_complete"])
+        player.command("measure", {"action": "exit"})
+        self.assertTrue(panel_summary(player.state())["calibration_complete"])
+
+    def test_idle_disconnect_and_last_center_tick_invalidate_readiness(self):
+        for stage in ("idle", "centering", "holding"):
+            with self.subTest(stage=stage):
+                player = self.player(ready=stage != "centering")
+                link = self.sink.link
+                self.sink.port = "COM_FAKE"
+                link.in_waiting = 0
+                if stage == "centering":
+                    player.command("measure", {"action": "center_all"})
+                    self.advance(player, .1)
+                    self.advance(player, 5.5)
+                    self.assertEqual(self.sink.centering_phase, "stroke")
+                    self.advance(player, 4.8)
+                if stage == "holding":
+                    player.command("measure", {"action": "exit"})
+                count = len(link.frames)
+                link.close()
+                self.advance(player, .4 if stage == "centering" else 1.2)
+                state = player.state()
+                self.assertFalse(state["device_connected"])
+                self.assertFalse(state["device_ready"])
+                self.assertFalse(state["device_centering"])
+                self.assertFalse(state["measurement"]["active"])
+                self.assertEqual(state["phase"], "stopped")
+                self.assertTrue(state["device_error"])
+                self.assertEqual(len(link.frames), count)
+                with self.assertRaises(ValueError):
+                    player.command("demo", {})
 
     def test_explicit_center_and_gate(self):
         player = self.player(ready=False)

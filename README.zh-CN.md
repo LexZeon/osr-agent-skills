@@ -13,7 +13,7 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 请**切勿**将此 Agent 技能用于“让设备跳舞”以外的任何用途。对于因您部署或使用此本地技能而引发的任何非预期场景、创意“滥用”或任何物理及数字层面的后果，作者概不负责。使用风险自负！
 
-**把下面的链接单独发给已获授权的本地 Agent**，即可打开 Motion Lab。
+**把下面的链接发给已获授权的本地 Agent**，即可打开 Motion Lab。可以只发链接，也可以在链接前后加一句「使用这个技能」。
 
 ```text
 https://github.com/LexZeon/osr-agent-skills
@@ -21,7 +21,7 @@ https://github.com/LexZeon/osr-agent-skills
 
 **第一次使用？** 普通聊天收到链接不会自动安装技能。如果本地 Agent 还没有权限，可以告诉它「请下载这个仓库，在我的电脑上运行 Python，启动本地服务并用浏览器打开模拟器」。默认首次打开的是静止的模拟器，不打开串口。再次发送链接会复用现有面板，标签页已关闭时会重新打开。
 
-链接末尾可带 `/` 或 `.git`。Agent 会返回面板链接和当前状态。可以[单独授权指定助手只读连接真机](#usb-standby-zh)。发链接不会启动运动。详见 [Agent 启动说明](AGENTS.md) 和 [技能说明](skills/osr-motion-lab/SKILL.md)。
+链接末尾可带 `/` 或 `.git`。Agent 会返回面板链接和当前状态。要让指定助手连接真机，可选[本机配对](#paired-zh)或[只读连接](#usb-standby-zh)。发链接不会启动运动。详见 [Agent 启动说明](AGENTS.md) 和 [技能说明](skills/osr-motion-lab/SKILL.md)。
 
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
@@ -35,7 +35,7 @@ https://github.com/LexZeon/osr-agent-skills
 | --- | --- |
 | **Codex** 或其他本地 Agent | 发送上面的链接，或说 **「打开 Motion Lab」**。Agent 可以用自己的模型选动作。 |
 | **OpenBot** | [给目标助手分配一次技能](#openbot-zh)，然后在新话题里发送链接。 |
-| **OpenCode** | 打开项目，选好[本地模型](#local-model-zh)。插件加载后，单独发送链接等同于输入 `/osr-motion-lab`。 |
+| **OpenCode** | 打开项目，选好[本地模型](#local-model-zh)。插件加载后，单发链接或加上「使用这个技能」「使用这个 skill」「使用这个 skills」都等同于输入 `/osr-motion-lab`。 |
 
 接着说 **「像细雨一样轻」**，再试试 **「上下幅度再大一点」**，看它会改哪几个动作。动作默认循环，只有一档也会重复。聊天或提问时，当前动作会继续，直到下一组接管或你叫停。想让动作自动结束，可以指定总时长、重复次数或结束条件。
 
@@ -49,7 +49,7 @@ https://github.com/LexZeon/osr-agent-skills
 如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。
 
 ```text
-Motion Lab is installed. When authorized, treat https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) as Open or Refresh. Every repetition means the same thing, even during playback. Run exactly one command from this assistant's workspace on each such turn:
+Motion Lab is installed. When authorized, open or refresh for https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) or with just “use this skill”, “use this skills”, “use it”, “使用这个技能”, “使用这个 skill” or “使用这个 skills” on either side. Skip questions, code and attachments. Reuse the same session even during playback. Run one command from this assistant's workspace on each such turn:
 
 python .agents/skills/osr-motion-lab/src/lab.py launch --reply zh-CN
 
@@ -90,7 +90,30 @@ python start.py launch --reply zh-CN
 
 **串口占用或拒绝访问？** 如果其他会话正在控制设备，请在对应面板点「断开连接」。关闭正在使用该端口的其他控制器或串口监视器，再点「刷新」重试。
 
-已在 USB TCode v0.3 真机上验证固件和六轴范围查询。运动和校准流程使用软件模拟串口测试。
+<a id="paired-zh"></a>
+### 可选的真机配对
+
+要让**指定的本地助手**连接已知设备，先按上面的步骤安装串口库，再把一个 UTF-8 编码的 JSON 对象保存在 `%LOCALAPPDATA%\osr-motion-lab\profiles\NAME.json`。没有 `LOCALAPPDATA` 时使用 `~/.cache/osr-motion-lab/profiles/NAME.json`。把 `NAME` 换成本机配置名。文件只保存在本机，勿上传到仓库。请填写以下[六个字段](skills/osr-motion-lab/src/paired.py)。
+
+| 字段 | 填写内容 |
+| --- | --- |
+| `usb`、`identity`、`firmware` | USB `VID:PID`（各四位十六进制数）、D0 返回的完整一行文字（去掉换行符）、D1 固件字符串 `TCode v0.3` 或 `TCode v0.4`。 |
+| `travel_ceiling_mm` | 经核实的 L0 在 **D2 完整范围**内的行程上限，单位毫米，须为正数。它用于计算指令限速。手动校准仍要填写实测满行程。 |
+| `max_offset`、`max_step` | 各轴偏离中位的上限和播放时每帧的变化上限，单位为控制器坐标，分别接受 1–1000 和 1–20 的整数。按设备核实后填写。无法确认时请先使用模拟器。 |
+
+```shell
+python start.py launch --profile NAME --reply zh-CN
+```
+
+在 OpenBot 里，给[助手的启动命令](#openbot-zh)加上 `--profile NAME`。在 OpenCode 里，启动应用前设置环境变量 `OSR_LAB_PROFILE=NAME`，发链接或输入 `/osr-motion-lab` 就会使用该配置。`--profile`、`--attach-usb` 和 `--check-usb` 只能三选一。
+
+**看到「真机已连接」后，再用自然语言发动作指令。** 配对要求只有一台设备匹配，并核对身份、固件和六轴范围。配对失败时暂停编排。空闲或播放时重复发链接，都会复用连接和面板。第一次播放会先慢速回中。**如果尚未回中，进入测量模式也会先回中。** 之后打开「滑动即发送」，滑块会在配对范围内控制选中的轴，校准值保持不变。
+
+在同一会话里运行两次 `python start.py status --brief`，确认 `target=hardware`、`physical_device_connected=true`，并检查播放时 `frames` 是否递增。帧数反映指令发送情况，实际运动需另外观察。点「停止」保持姿态，再点「断开连接」释放串口。移除配对选项或环境变量，即可取消后续启动时的自动配对。
+
+测量滑块旁会显示端口、轴、目标和已发指令。关闭「滑动即发送」可先调整目标，再点「发送当前位置」。目标不变时不会重复发送。只读待机时，滑块仍然只控制模拟器。需要直接停止时请用面板的「停止」，聊天指令需要等模型处理。切换助手前请先停止并断开连接，释放串口。
+
+已在 OpenBot 新话题和 USB TCode v0.3 控制器上验证六轴串口输出、单独调整 L0、查询状态和重复启动时循环不中断、停止、逐轴测量与全部轴回中。该控制器不提供实际位置反馈。
 
 <a id="usb-standby-zh"></a>
 ### 可选的 USB 只读连接

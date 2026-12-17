@@ -24,6 +24,8 @@ For JSON clients, replace `--reply en` with `--brief`. Check `active` and `panel
 
 ## USB and playback
 
+- For an assistant the owner configured with a named local device profile, append `--profile NAME` to `launch` instead of either USB check below. Reuse the existing target on later turns. Verify `target=hardware`, the assigned profile and the connected port. Report pairing errors immediately. Never substitute simulated playback for a hardware request. The first explicit motion or measurement request starts slow centering if needed.
+
 - By default, the link opens no serial port and preserves existing playback and connections. Use a USB option only on explicit request or under a standing instruction the user gave **this local assistant** for the specified device. Append either `--check-usb VID:PID` for a temporary check or `--attach-usb VID:PID` for a read-only connection. Never combine them. Follow [USB access](skills/osr-motion-lab/SKILL.md#usb-access).
 - In USB standby, the physical port stays open while `target=simulator`. The simulated loop can continue with hardware output locked. The link never authorizes motion. Let the user enter measured travel, connect explicitly and calibrate in the panel.
 - Before each control turn, replace `launch` and its options with full `status`. Use the latest `ticket` with `play` or `edit`. After a control change or stale ticket, discard the old decision and read `status` again.

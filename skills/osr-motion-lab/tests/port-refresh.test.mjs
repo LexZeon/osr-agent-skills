@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 
 const app = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
 const strings = {};
+runInNewContext(readFileSync(new URL("../web/ui-strings.js", import.meta.url), "utf8"), {window: strings});
 runInNewContext(readFileSync(new URL("../web/runtime-strings.js", import.meta.url), "utf8"), {window: strings});
 const noop = () => {};
 class Option {
@@ -37,12 +38,22 @@ async function panel(t, {crypto, language, standby} = {}) {
   });
   const select = el("device-port");
   select.replaceChildren(new Option("Auto", "auto"));
+  el("measure-axis").options = ["L0", "L1", "L2", "R0", "R1", "R2"].map(axis => new Option(axis, axis));
+  const precise = el("measure-value");
+  precise.setCustomValidity = noop;
+  precise.reportValidity = () => precise.validity.valid;
+  precise.validity.valid = true;
+  Object.defineProperty(precise, "valueAsNumber", {get: () => Number(precise.value)});
   const state = {host_version: 12, session: "test", target: "simulator", phase: "waiting",
     positions: {}, device_connected: false, device_connecting: false, device_generation: 0, usb_standby: standby};
   let now = 0, poll;
   const unexpected = [];
   t.after(() => assert.deepEqual(unexpected, [], "refresh may only read state and ports"));
-  const locale = {language, t: key => strings.OSR_RUNTIME_STRINGS[locale.language]?.[key] ?? key};
+  const locale = {language, t(key, params = {}) {
+    const text = strings.OSR_RUNTIME_STRINGS[locale.language]?.[key] ??
+      strings.OSR_UI_STRINGS[locale.language]?.[key] ?? key;
+    return text.replace(/\{(\w+)\}/g, (match, name) => params[name] ?? match);
+  }};
   const window = Object.assign(element(), {crypto, OSRLocale: locale});
   const view = {
     el, select, state, document, window, scans: 0, ports: inventory(),
@@ -56,14 +67,25 @@ async function panel(t, {crypto, language, standby} = {}) {
   runInNewContext(app, {
     document, Option, AbortSignal: {timeout: noop}, performance: {now: () => now},
     window,
-    setTimeout(callback) { poll = callback; },
+    setTimeout(callback, delay) {
+      if (callback.name === "poll") poll = callback;
+      else { now += delay; callback(); }
+    },
     async fetch(url, options = {}) {
       const {method = "GET", headers} = options;
+      if (method === "POST" && url === "./api/measure" && view.measure) {
+        view.measure(JSON.parse(options.body));
+        return {ok: true, json: async () => ({...state})};
+      }
       if (method === "POST" && url === "./api/panel-closed" && crypto?.randomUUID) {
         view.closes.push(options);
         throw Error("Preview closed before its final response");
       }
-      if (method === "POST" && url === "./api/connection" && standby) {
+      if (method === "POST" && url === "./api/stop" && view.afterStop) {
+        Object.assign(state, view.afterStop);
+        return {ok: true, json: async () => ({...state})};
+      }
+      if (method === "POST" && url === "./api/connection" && (standby || view.afterConnection)) {
         view.connections.push(JSON.parse(options.body));
         Object.assign(state, {usb_standby: null, ...view.afterConnection});
         return {ok: true, json: async () => ({...state})};
@@ -71,6 +93,7 @@ async function panel(t, {crypto, language, standby} = {}) {
       if (method !== "GET" || !["./api/state", "./api/ports"].includes(url)) unexpected.push({method, url});
       if (url === "./api/state") {
         view.stateHeaders.push(headers);
+        if (view.offline) throw Error("Connection lost");
         return {ok: true, json: async () => ({...state})};
       }
       view.portHeaders.push(headers);
@@ -338,4 +361,229 @@ test("loss of a held connection restores the failed communication check", async 
   assert.equal(view.el("usb-check-result").textContent, "未能验证设备通信。");
   assert.equal(view.el("device-connect").disabled, true);
   assert.deepEqual(view.connections, []);
+});
+
+const pairedDevice = {
+  target: "hardware", port: "COM3", device_connected: true, device_profile: "local",
+  device_armed: true, device_ready: false, device_centering: false, mm_total: null,
+  measurement: {active: false}, travel_ceiling_mm: 180, profile_max_offset: 240,
+};
+
+test("paired hardware waits for chat, centers and loops without entering calibration", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state, window} = view;
+  Object.assign(state, pairedDevice);
+  await view.advance(32);
+  assert.equal(el("output-scope").textContent, "真机 · COM3 · 六轴");
+  assert.equal(el("status").textContent, "等待聊天动作指令");
+  assert.match(el("hardware-display-note").textContent, /第一条动作指令.*慢速回中.*空载.*无遮挡/);
+  assert.match(el("profile-limit").textContent, /六轴.*中点.*±240/);
+  assert.match(el("device-connected-travel-label").textContent, /限速计算.*上界/);
+  assert.equal(el("device-connected-travel").textContent, "180 毫米（未实测）");
+  assert.equal(el("device-travel").value, undefined);
+  assert.equal(el("device-form").hidden, true);
+  assert.equal(el("mode-controls").hidden, false);
+  assert.equal(el("measure-enter").hidden, false);
+  assert.equal(el("measure-enter").textContent, "慢速回中并测量");
+  for (const id of ["demo", "manual-controls", "hardware-centering"]) {
+    assert.equal(el(id).hidden, true, id);
+  }
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.equal(el("device-state").textContent, "Waiting for a motion request");
+  assert.match(el("hardware-display-note").textContent, /chat.*slowly center.*unloaded.*clear/);
+  assert.equal(el("device-connected-travel").textContent, "180 mm (unmeasured)");
+  assert.deepEqual(view.connections, []);
+  Object.assign(state, {device_centering: true, device_armed: false, phase: "playing", cycling: true});
+  await view.advance(32);
+  assert.equal(el("status").textContent, "Centering slowly");
+  assert.equal(el("segment").textContent, "Centering slowly");
+  assert.equal(el("hardware-centering").hidden, true, "no manual controls while auto-centering");
+  assert.equal(el("stop").disabled, false);
+  assert.equal(el("device-disconnect").disabled, false);
+  Object.assign(state, {device_centering: false, device_ready: true, tcode: "L05000I80"});
+  await view.advance(32);
+  assert.equal(el("status").textContent, "Looping");
+  assert.equal(el("device-state").textContent, "Ready · Limited range");
+  assert.match(el("hardware-display-note").textContent, /feedback is unavailable/);
+  assert.equal(el("demo").hidden, true);
+  assert.equal(el("measure-enter").hidden, false);
+  assert.equal(el("measure-enter").disabled, false);
+  assert.equal(el("output-code").textContent, "L05000I80");
+  view.offline = true;
+  await view.advance(32);
+  assert.equal(el("status").textContent, "Preview reconnecting…");
+  assert.equal(el("device-state").textContent, "Status unknown");
+  assert.equal(el("output-code").textContent, "—");
+  assert.match(el("hardware-display-note").textContent, /Motion may continue/);
+  assert.equal(el("stop").disabled, false);
+  view.offline = false;
+  await view.advance(800);
+  assert.equal(el("status").textContent, "Looping");
+  assert.equal(el("output-code").textContent, "L05000I80");
+  assert.deepEqual(view.connections, []);
+  state.device_connected = false;
+  await view.advance(32);
+  assert.equal(el("status").textContent, "Device disconnected");
+  assert.equal(el("profile-limit").textContent, "");
+  assert.equal(el("output-code").textContent, "—");
+});
+
+test("stop and disconnect are available during paired centering", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state} = view;
+  Object.assign(state, pairedDevice, {device_armed: false, device_centering: true});
+  await view.advance(32);
+  view.afterStop = {device_centering: false, device_armed: true, phase: "stopped"};
+  el("stop").click();
+  await setImmediate();
+  assert.equal(state.device_centering, false);
+  assert.equal(el("status").textContent, "等待聊天动作指令");
+  view.afterConnection = {target: "simulator", device_connected: false, device_profile: "", device_armed: false};
+  await el("device-disconnect").click();
+  assert.deepEqual(view.connections, [{action: "disconnect"}]);
+  assert.equal(el("device-state").textContent, "模拟器输出");
+  assert.equal(el("hardware-notice").hidden, true);
+  assert.equal(el("device-details").hidden, true);
+  assert.equal(el("device-form").hidden, false);
+  assert.equal(el("demo").hidden, false);
+  assert.equal(el("demo").disabled, false);
+  assert.equal(el("measure-enter").hidden, false);
+  assert.equal(el("measure-enter").disabled, false);
+});
+
+test("failed pairing reports the cause and never advertises live output", async t => {
+  const view = await panel(t, {language: "en"});
+  const {el, state, window} = view;
+  Object.assign(state, {profile_error: "Identity mismatch", device_profile: "local", device_armed: true});
+  await view.advance(32);
+  assert.equal(el("profile-error").hidden, false);
+  assert.match(el("profile-error").textContent, /paired device.*Identity mismatch/);
+  assert.equal(el("hardware-notice").hidden, true);
+  assert.equal(el("device-state").textContent, "Pairing failed");
+  assert.equal(el("status").textContent, "Playback locked");
+  assert.equal(el("device-disconnect").hidden, false);
+  assert.equal(el("device-disconnect").disabled, false);
+  assert.equal(el("measure-enter").disabled, true);
+  assert.equal(el("demo").disabled, true);
+  window.OSRLocale.language = "zh";
+  window["osr-language-change"]();
+  assert.match(el("profile-error").textContent, /连接失败.*Identity mismatch/);
+  view.afterConnection = {profile_error: "", device_profile: ""};
+  await el("device-disconnect").click();
+  assert.deepEqual(view.connections, [{action: "disconnect"}]);
+  assert.equal(el("device-state").textContent, "模拟器输出");
+  assert.equal(el("device-disconnect").hidden, true);
+  assert.equal(el("measure-enter").disabled, false);
+  Object.assign(state, {target: "hardware",
+    device_connected: true, device_armed: false, mm_total: 64.5});
+  await view.advance(32);
+  assert.equal(el("profile-error").hidden, true);
+  assert.equal(el("device-state").textContent, "待校准");
+  assert.equal(el("device-connected-travel-label").textContent, "L0 实测满行程");
+  assert.equal(el("device-connected-travel").textContent, "64.5 毫米");
+});
+
+test("paired measurement centers first, streams all six axes and keeps limits read-only", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state, window} = view;
+  const axis = el("measure-axis");
+  const limits = Object.fromEntries(axis.options.map(({value}) => [value, [4740, 5260]]));
+  const measure = {active: false, axis: "L0", limits, value: 5000, live: true};
+  Object.assign(state, pairedDevice, {measurement: measure, profile_max_offset: 260,
+    device_ranges: {L0: [0, 9999]}});
+  const requests = [];
+  view.measure = command => {
+    requests.push(command);
+    switch (command.action) {
+      case "enter":
+      case "center_all":
+        Object.assign(state, {phase: "measuring", device_ready: false, device_centering: true, device_armed: false});
+        measure.active = true;
+        break;
+      case "axis": Object.assign(measure, {axis: command.axis, value: 5000}); break;
+      case "position": case "send": measure.value = command.value; break;
+      case "live": measure.live = command.value; break;
+      case "center": measure.value = 5000; break;
+      case "exit": measure.active = false; state.phase = "holding"; break;
+    }
+  };
+  await view.advance(32);
+  el("measure-enter").click();
+  await setImmediate();
+  assert.deepEqual(requests, [{action: "enter"}]);
+  assert.equal(el("status").textContent, "正在慢速回中");
+  assert.match(el("hardware-display-note").textContent, /完成后可测量真机/);
+  assert.equal(el("measure-output").hidden, true);
+  assert.equal(el("manual-controls").disabled, true);
+  assert.equal(el("center-all").disabled, true);
+  assert.equal(el("centering-stop").disabled, false);
+  const drag = value => {
+    el("measure-range").valueAsNumber = value;
+    el("measure-range").input();
+  };
+  drag(5100);
+  assert.equal(requests.length, 1, "nothing is sent before centering finishes");
+  Object.assign(state, {device_centering: false, device_ready: true});
+  await view.advance(32);
+  assert.equal(el("manual-controls").disabled, false);
+  assert.equal(el("manual-controls").hidden, false);
+  assert.equal(el("measure-exit").disabled, false);
+  assert.equal(el("measure-range").min, 4740);
+  assert.equal(el("measure-range").max, 5260);
+  assert.match(el("hardware-limits-note").textContent, /4740～5260.*不会改写/);
+  assert.equal(el("measure-output").hidden, false);
+  assert.match(el("measure-output").textContent, /L0 · 目标 5000 · 已发指令/);
+  assert.equal(el("measure-limits").hidden, true);
+  for (const id of ["measure-lower", "measure-upper"]) {
+    assert.equal(el(id).hidden, true);
+    assert.equal(el(id).disabled, true);
+    el(id).click();
+  }
+  assert.equal(requests.length, 1, "no calibration writes");
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.match(el("hardware-limits-note").textContent, /4740–5260.*unchanged/);
+  assert.equal(el("device-state").textContent, "Hardware measurement · Limited range");
+  for (const option of axis.options) {
+    axis.value = option.value;
+    axis.change({target: axis});
+    await setImmediate();
+    assert.deepEqual(requests.at(-1), {action: "axis", axis: option.value});
+    drag(5070);
+    drag(5090);
+    drag(5100);
+    await setImmediate();
+    assert.deepEqual(requests.at(-1), {action: "position", axis: option.value, value: 5100});
+  }
+  const precise = el("measure-value");
+  precise.value = 4980;
+  precise.change();
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "position", axis: "R2", value: 4980});
+  el("measure-live").change({target: {checked: false}});
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "live", value: false});
+  drag(4850);
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "position", axis: "R2", value: 4850});
+  assert.match(el("measure-output").textContent, /R2 · Target 4850 · Sent .*Manual send/);
+  el("measure-send").click();
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "send", axis: "R2", value: 4850});
+  el("measure-center").click();
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "center", axis: "R2"});
+  el("center-all").click({currentTarget: el("center-all")});
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "center_all"});
+  assert.equal(el("manual-controls").disabled, true);
+  Object.assign(state, {device_centering: false, device_ready: true});
+  await view.advance(32);
+  el("measure-exit").click();
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "exit"});
+  assert.equal(el("manual-controls").hidden, true);
+  assert.equal(el("measure-enter").disabled, false);
+  assert.equal(el("demo").hidden, true);
 });

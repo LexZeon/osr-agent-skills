@@ -14,7 +14,7 @@ Motion Lab is an agent skill for embodied AI research. It lets an agent use the 
 Please **DO NOT** use this Agent Skill for any purposes other than making your devices dance. The author takes no responsibility for any unintended scenarios, creative misuses, or physical/digital consequences resulting from how you choose to deploy this local skill. Use at your own risk!
 
 
-**Send this link by itself to an authorized local agent** to open Motion Lab.
+**Send this link to an authorized local agent** to open Motion Lab. Send it alone or add “use this skill” before or after the link.
 
 ```text
 https://github.com/LexZeon/osr-agent-skills
@@ -22,7 +22,7 @@ https://github.com/LexZeon/osr-agent-skills
 
 **First time?** A regular chat cannot install a skill from a link alone. If your agent needs permission, tell it “Download this repository, run Python on my computer, start the local server and open the simulator in my browser.” By default, the link opens a stationary simulator on first use and leaves serial ports closed. Send it again to reuse the panel or reopen a closed tab.
 
-**For local agents** · Follow [AGENTS.md](AGENTS.md) for setup and [SKILL.md](skills/osr-motion-lab/SKILL.md) for controls. With permission, treat the exact URL above (optional trailing `/` or `.git`) as an open request. Use the assigned skill or run `python start.py launch --reply en` at the repository root. Forward the returned Markdown line unchanged. USB access requires [separate authorization](#usb-standby). The link never starts motion.
+**For local agents** · Follow [AGENTS.md](AGENTS.md) for setup and [SKILL.md](skills/osr-motion-lab/SKILL.md) for controls. Use the assigned skill or run `python start.py launch --reply en` at the repository root. Forward the returned Markdown line unchanged. USB access requires a [paired profile](#paired) or [read-only authorization](#usb-standby). The link never starts motion.
 
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch the chat alongside the live SR6 simulator and its motion traces" width="720"></a></p>
@@ -36,7 +36,7 @@ We recommend Python 3.11 or later. The simulator needs no extra packages.
 | --- | --- |
 | **Codex** or another local agent | Send the link above or ask it to **open Motion Lab**. It can plan motion with its own model. |
 | **OpenBot** | [Assign the skill to your assistant once](#openbot), then send the link in a new topic. |
-| **OpenCode** | Open the project and select your [local model](#local-model). With the plugin loaded, sending the link alone is equivalent to `/osr-motion-lab`. |
+| **OpenCode** | Open the project and select your [local model](#local-model). The plugin treats the link alone or with “use this skill”, “use this skills” or “use it” as `/osr-motion-lab`. |
 
 Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. Motion loops by default, even with one preset. You can ask questions while it plays. The loop continues until you stop it or a new plan takes over. For a finite sequence, specify a total duration, a repetition count or an ending.
 
@@ -50,7 +50,7 @@ In the assistant's **Skills** settings, open the marketplace, paste the reposito
 If the model skips the skill or gives an old status, add this rule to **that assistant's instructions**.
 
 ```text
-Motion Lab is installed. When authorized, treat https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) as Open or Refresh. Every repetition means the same thing, even during playback. Run exactly one command from this assistant's workspace on each such turn:
+Motion Lab is installed. When authorized, open or refresh for https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) or with just “use this skill”, “use this skills”, “use it”, “使用这个技能”, “使用这个 skill” or “使用这个 skills” on either side. Skip questions, code and attachments. Reuse the same session even during playback. Run one command from this assistant's workspace on each such turn:
 
 python .agents/skills/osr-motion-lab/src/lab.py launch --reply en
 
@@ -91,7 +91,30 @@ Read the full output of `python start.py status` before each control request. Ad
 
 **Port busy or access denied?** If another session controls the device, use **Disconnect** in its panel. Close any other controller or serial monitor using the port, then click **Refresh** and retry.
 
-Firmware and six-axis range queries were verified on a USB TCode v0.3 controller. Motion and calibration were tested using the software serial sink.
+<a id="paired"></a>
+### Optional paired hardware for chat
+
+To let **one local assistant** reconnect a known controller, install the serial library above and save a private UTF-8 JSON object as `%LOCALAPPDATA%\osr-motion-lab\profiles\NAME.json` (or `~/.cache/osr-motion-lab/profiles/NAME.json` without `LOCALAPPDATA`). Replace `NAME` with a local name. Keep the file outside the repository. Use exactly these [six fields](skills/osr-motion-lab/src/paired.py).
+
+| Fields | What to enter |
+| --- | --- |
+| `usb`, `identity`, `firmware` | USB `VID:PID` with four hex digits per ID, the exact D0 response line without its newline, and the D1 string `TCode v0.3` or `TCode v0.4`. |
+| `travel_ceiling_mm` | A verified positive upper bound on L0 travel over the **full D2 range**. Motion Lab uses it to limit the command rate. It does not measure travel or replace the measured value for manual calibration. |
+| `max_offset`, `max_step` | Integer limits in controller units for each axis. Offset from center is 1–1000 and change per playback frame is 1–20. Use verified device limits. If unknown, stay in the simulator. |
+
+```shell
+python start.py launch --profile NAME --reply en
+```
+
+For OpenBot, add `--profile NAME` to the [assistant's launch command](#openbot). For OpenCode, set `OSR_LAB_PROFILE=NAME` in its environment before opening it. The link and bare command then use that profile. Choose only one of `--profile`, `--attach-usb` and `--check-usb`.
+
+**Wait for the connected status.** Motion Lab checks for a single matching controller, identity, firmware and all six axis ranges. A pairing error blocks playback. Repeating the link reuses the connection and panel, whether idle or playing. The first motion request starts slow centering before playback. **Entering measurement mode can also start centering** if needed. After centering, the live slider moves the selected axis within the profile limits. It leaves calibration unchanged.
+
+The measurement slider shows the port, axis, target and last sent command. Turn off **Send while dragging** to stage a target, then choose **Send position**. A stationary target needs no duplicate writes. In read-only standby the slider still controls the simulator.
+
+Run `python start.py status --brief` twice in the same session. Look for `target=hardware`, `physical_device_connected=true` and increasing `frames` during movement. These count commands. Check the actual movement separately. Use the panel's **Stop** to hold without waiting for chat processing, then **Disconnect** to release USB before switching agents. Remove the profile option or environment variable to disable pairing on future launches.
+
+We tested a fresh OpenBot topic with a USB TCode v0.3 controller. We verified six-axis serial output, an in-place change to L0, continuous playback through a status request and repeated launch, stopping, manual measurement on all six axes and centering. The controller provided no measured position feedback.
 
 <a id="usb-standby"></a>
 ### Optional read-only USB connection

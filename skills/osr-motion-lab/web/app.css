@@ -59,7 +59,8 @@ button:focus-visible, input:focus-visible + span, input:focus-visible + i {
 .stop-button:not(:disabled):hover { background: #562d34; border-color: #d48882; }
 .stop-button > [aria-hidden] { margin-right: 4px; font-size: 11px; }
 .status[data-phase="playing"] .dot { background: #83eac2; box-shadow: 0 0 10px #65cc9f48; }
-.status[data-phase="waiting"] .dot, .status[data-phase="holding"] .dot { background: #ebc998; }
+.status[data-phase="waiting"] .dot, .status[data-phase="holding"] .dot,
+.status[data-phase="armed"] .dot, .status[data-phase="centering"] .dot { background: #ebc998; }
 .status[data-phase="disconnected"] .dot { background: #e5a396; }
 .hardware-notice { display: grid; gap: 4px; padding: 9px 10px; border: 1px solid #4e6e65; border-radius: 7px; background: #202e2c; font-size: 12px; line-height: 1.4; }
 .hardware-notice strong { color: var(--accent); }
@@ -124,9 +125,13 @@ button:focus-visible, input:focus-visible + span, input:focus-visible + i {
 .controls, .connection-panel { min-width: 0; background: var(--panel); padding: 16px; }
 .connection-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 8px; margin-bottom: 12px; }
 .connection-state { color: var(--muted); font-size: 12px; }
-.connection-state[data-state="ready"] { color: var(--accent); }
+.connection-state[data-state="ready"], .connection-state[data-state="limited"] { color: var(--accent); }
+.connection-state[data-state="armed"], .connection-state[data-state="centering"] { color: #ebc998; }
+#profile-limit { color: var(--accent); }
 .connection-state[data-state="calibration"], .connection-state[data-state="connecting"], .connection-state[data-state="measuring"] { color: #ebc998; }
-.connection-state[data-state="offline"], .connection-state[data-state="unknown"] { color: #ffc0b6; }
+.connection-state[data-state="offline"], .connection-state[data-state="unknown"],
+.connection-state[data-state="pairFailed"] { color: #ffc0b6; }
+#device-disconnect { width: 100%; margin-top: 10px; }
 #device-form { display: grid; gap: 6px; }
 #device-form label { font-size: 13px; color: #dce7ec; }
 .device-port-row, .device-travel-row { display: flex; align-items: center; gap: 8px; }

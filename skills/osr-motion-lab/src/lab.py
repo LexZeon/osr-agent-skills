@@ -23,6 +23,7 @@ import webbrowser
 
 from hardware import HardwareSink, check_usb_device, probe_device, serial_ports, usb_pair
 from measurement import Measurement, coordinate
+from paired import load_profile
 from motion import AXES, MODULES, Cycle, Engine, validate_segment
 from thinking import read_thinking, write_thinking
 
@@ -31,7 +32,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 15
+HOST_VERSION = 16
 LOOPBACK = build_opener(ProxyHandler({}))
 
 
@@ -122,6 +123,8 @@ class Playback:
         self.closing = False
         self.device_generation = 0
         self.device_error = None
+        self.device_profile = None
+        self.profile_error = None
         self.manual_target = None
         self.simulator_positions = dict.fromkeys(AXES, 5000)
         self.positions = dict(self.simulator_positions)
@@ -172,7 +175,12 @@ class Playback:
                 device_error=self.device_error,
                 firmware=self.hardware.firmware if self.hardware else None,
                 device_ranges=dict(self.hardware.device_ranges) if self.hardware else None,
-                mm_total=self.hardware.mm_total if self.hardware else None,
+                mm_total=self.hardware.mm_total if self.hardware and not self.device_profile else None,
+                device_profile=self.device_profile, profile_error=self.profile_error,
+                device_armed=bool(self.device_profile and self.hardware.active
+                                  and not self.hardware.ready and not self.hardware.centering),
+                profile_max_offset=self.hardware.profile_max_offset if self.device_profile else None,
+                travel_ceiling_mm=self.hardware.mm_total if self.device_profile else None,
                 device_ready=bool(self.hardware and self.hardware.active and self.hardware.ready),
                 device_centering=bool(self.hardware and self.hardware.active and self.hardware.centering),
                 centering_phase=self.hardware.centering_phase if self.hardware else None,
@@ -207,15 +215,17 @@ class Playback:
         self.engine.resume_at({axis: self.measurement.normalized(axis, pos)
                                for axis, pos in self.positions.items()})
 
-    def prepare_hardware(self, sink, measurement):
+    def prepare_hardware(self, sink, measurement, profile=None):
         self.usb_check = None
+        self.device_profile = profile
+        self.profile_error = None
         self.hardware = sink
         self.device_generation += 1
         self.positions = dict(sink.positions)
         self.measurement = measurement
         measurement.limits = dict(sink.ranges)
         measurement.select("L0" if self.l0_only else measurement.axis, self.positions)
-        measurement.active = True
+        measurement.active = not profile
         self.last_step_ms = round(FRAME_S * 1000)
         self.align_engine()
 
@@ -270,11 +280,71 @@ class Playback:
             finally:
                 self.usb_done.set()
 
+    def pair(self, name):
+        """Attach on an explicit local profile request, without commanding a pose."""
+        with self.lock:
+            if self.hardware and self.hardware.active:
+                if self.device_profile == name and name:
+                    try:
+                        self.hardware.verify_online()
+                    except OSError as exc:
+                        self.close_hardware(error=exc)
+                        raise ValueError(str(exc)) from exc
+                    return self.state()
+                raise ValueError("Another hardware connection is active.")
+            if self.closing or not self.connection_done.is_set() or not self.usb_done.is_set():
+                raise ValueError("A connection is already being checked.")
+            if self.measurement.active or self.phase == "playing":
+                raise ValueError("End measurement or stop the simulator before pairing.")
+            self.connection_cancelled = False
+            self.connection_done.clear()
+        owner = sink = None
+        try:
+            profile = load_profile(name)
+            with self.lock:
+                if self.standby:
+                    if self.standby.selector != usb_pair(profile["usb"]):
+                        raise ValueError("Release the other read-only port first.")
+                    owner, self.standby = self.standby, None
+                    self.usb_check = None
+            if owner is None:
+                report, owner = check_usb_device(profile["usb"], retain=True)
+                if owner is None:
+                    reason = report.get("reason", report["status"])
+                    raise ValueError(f"Paired USB controller unavailable ({reason}).")
+            sink = owner.transfer_profile(profile)
+            with self.lock:
+                if self.closing or self.connection_cancelled:
+                    raise ValueError("Pairing cancelled.")
+                if self.hardware is None:
+                    self.simulator_positions = dict(self.positions)
+                self.prepare_hardware(sink, Measurement(), name)
+                sink = None
+                self.device_error = None
+                self.barrier = self.generation = self._next_generation()
+                self._clear("waiting")
+                self.control_revision += 1
+        except (OSError, ValueError) as exc:
+            with self.lock:
+                if not self.connection_cancelled:
+                    self.profile_error = str(exc)
+            raise ValueError(str(exc)) from exc
+        finally:
+            try:
+                if sink:
+                    sink.close()
+                if owner:
+                    owner.close()
+            finally:
+                self.connection_done.set()
+        return self.state()
+
     def change_connection(self, data):
         if data == {"action": "disconnect"}:
             with self.lock:
                 self.cancel_connection()
                 self.release_standby()
+                self.device_profile = self.profile_error = None
                 if self.hardware is not None:
                     self.close_hardware()
                     self.hardware = self.device_error = None
@@ -430,6 +500,14 @@ class Playback:
     def measure(self, data):
         m = self.measurement
         op = data.get("action")
+        if self.device_profile and op == "enter" and not self.hardware.ready:
+            if not m.active:
+                self.hardware.begin_center()
+                self.barrier = self.generation = self._next_generation()
+                self._clear("measuring")
+                m.active = True
+                m.select("L0" if self.l0_only else m.axis, self.positions)
+            return
         if self.hardware and op == "center_all":
             if not m.active:
                 raise ValueError("请先进入测量模式。")
@@ -467,6 +545,8 @@ class Playback:
             if type(data.get("value")) is not bool:
                 raise ValueError("滑动即发送须选开或关。")
             m.live = data["value"]
+            if not m.live:
+                self.manual_target = None
             m.save()
         elif self.l0_only and axis != "L0":
             raise ValueError("目前只使用 L0。")
@@ -625,9 +705,14 @@ class Playback:
             write_thinking(self.session, data["enabled"])
             return self.state()
         with self.lock:
+            if not self.connection_done.is_set() and action not in ("stop", "config"):
+                raise ValueError("The device connection is changing.")
+            if self.profile_error and action not in ("stop", "config"):
+                raise ValueError("Pairing failed. Retry or disconnect to use the simulator.")
             if self.hardware and not self.hardware.active and action not in ("stop", "config"):
                 raise ValueError("Hardware connection closed. Reconnect in the device panel.")
-            if self.hardware and not self.hardware.ready and action not in ("stop", "measure", "config"):
+            if (self.hardware and not self.hardware.ready and not self.device_profile
+                    and action not in ("stop", "measure", "config")):
                 raise ValueError("Complete hardware centering before measuring or starting motion.")
             expected = data.get("expected_controls")
             if "expected_controls" in data:
@@ -666,12 +751,16 @@ class Playback:
                 if self.hardware and self.hardware.centering:
                     try:
                         self.hardware.cancel_center()
+                        if self.device_profile:
+                            self.measurement.active = False
                     except Exception as exc:
                         self.close_hardware(error=exc)
                 self._clear("measuring" if self.measurement.active else "stopped")
                 if self.hardware and self.hardware.ready:
                     self.align_engine()
             elif action == "demo":
+                if self.device_profile:
+                    raise ValueError("Select a program explicitly for a paired controller.")
                 sid = secrets.token_hex(10)
                 stamp = self._next_generation()
                 self.barrier = stamp
@@ -679,6 +768,13 @@ class Playback:
                 self.sealed = True
             else:
                 raise ValueError("Unknown action")
+            if (self.device_profile and action in ("play", "cycle", "segment")
+                    and not self.hardware.ready and not self.hardware.centering):
+                try:
+                    self.hardware.begin_center()
+                except (OSError, ValueError) as exc:
+                    self.close_hardware(error=exc)
+                    raise
             if expected is None and (old_controls != (self.mode, self.l0_only, self.measurement.active)
                                      or action in ("demo", "stop")
                                      or action == "measure" and data.get("action") == "center_all"):
@@ -744,6 +840,13 @@ class Playback:
                     self.release_standby(lost=True)
             if self.hardware and not self.hardware.active:
                 return
+            if self.hardware and (now >= self.next_usb_poll or self.hardware.centering):
+                self.next_usb_poll = now + 1
+                try:
+                    self.hardware.verify_online()
+                except OSError as exc:
+                    self.close_hardware(error=exc)
+                    return
             if self.hardware and self.hardware.centering:
                 self.tick_centering()
                 return
@@ -964,7 +1067,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             # Drain the bounded body before closing so the local browser
             # receives a rejection instead of a reset on Windows.
             body = self.rfile.read(size)
-            private = ("panel-claim", "panel-failed", "check-usb", "attach-usb")
+            private = ("panel-claim", "panel-failed", "check-usb", "attach-usb", "pair")
             if action in private and not trusted:
                 self.send_error(403)
                 return
@@ -975,6 +1078,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 result = self.server.playback.panels.update(claim=True)
             elif action == "panel-failed":
                 result = self.server.playback.panels.update(failed=True)
+            elif action == "pair":
+                result = self.server.playback.pair(payload["profile"])
             elif action in ("check-usb", "attach-usb"):
                 result = self.server.playback.check_usb(
                     payload["selector"], retain=action == "attach-usb")
@@ -995,16 +1100,17 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
 
 
-def serve(session, descriptor, hardware=None):
+def serve(session, descriptor, hardware=None, *, port=0):
     handoff = json.loads(os.environ.pop("OSR_LAB_IDLE_HANDOFF", "null"))
-    port = handoff["port"] if handoff else 0
+    port = handoff["port"] if handoff else port
     server = PreviewServer(("127.0.0.1", port), PreviewHandler)
     server.daemon_threads = True
     server.authority = "127.0.0.1:" + str(server.server_port)
     server.origin = "http://" + server.authority
     server.key = secrets.token_hex(24)
     halt = threading.Event()
-    sink = worker = meta = None
+    worker = meta = None
+    sink = None
 
     def animate():
         while not halt.wait(FRAME_S):
@@ -1022,9 +1128,7 @@ def serve(session, descriptor, hardware=None):
             saved = serial_settings(hardware_settings, hardware["port"])
             limits = Measurement(saved).limits if saved.is_file() else None
             sink = HardwareSink.open(**hardware, limits=limits)
-        server.playback = Playback(
-            session, settings, sink, hardware_settings=hardware_settings,
-        )
+        server.playback = Playback(session, settings, sink, hardware_settings=hardware_settings)
         if handoff:
             server.playback.restore_idle(handoff["snapshot"])
         meta = dict(url=server.origin, key=server.key, session=session)
@@ -1072,7 +1176,8 @@ def request(meta, action="state", data=None):
     try:
         # Windows can take just over two seconds to report a refused local
         # connection. Allow that to complete before classifying a ping timeout.
-        timeout = {"connection": 12, "check-usb": 12, "attach-usb": 12, "ping": 3}.get(action, 2)
+        timeout = {"connection": 12, "check-usb": 12, "attach-usb": 12,
+                   "pair": 12, "ping": 3}.get(action, 2)
         with LOOPBACK.open(req, timeout=timeout) as reply:
             result = json.load(reply)
     except HTTPError as exc:
@@ -1270,14 +1375,21 @@ def panel_summary(state):
     if not state.get("active"):
         return {"active": False}
     fields = ("url", "active", "panel_ready", "panel_open", "panel_error",
-              "browser_opened", "reused", "mode", "phase", "cycling", "l0_only", "frames")
+              "browser_opened", "reused", "mode", "phase", "cycling", "l0_only", "frames",
+              "profile_error")
     summary = {key: state[key] for key in fields if key in state}
+    if state.get("device_profile"):
+        for key in ("device_profile", "device_armed", "device_centering", "device_ready",
+                    "profile_max_offset", "travel_ceiling_mm"):
+            summary[key] = state[key]
     summary["target"] = "serial_simulator" if state.get("port") == "SIM" else state["target"]
     if summary["target"] == "simulator":
         summary["simulator_ready"] = state.get("panel_ready", True)
     else:
         summary["port"] = state["port"]
-        summary["calibration_complete"] = state["device_ready"]
+        summary["calibration_complete"] = bool(
+            state["device_connected"] and state["device_ready"]
+            and not state.get("device_profile") and not state["measurement"]["active"])
         if state.get("device_error"):
             summary["device_error"] = state["device_error"]
     summary["physical_device_connected"] = bool(
@@ -1290,7 +1402,7 @@ def panel_summary(state):
     return summary
 
 
-def launch_panel(meta, state, open_browser, selector, *, retain=False):
+def launch_panel(meta, state, open_browser, selector, *, retain=False, profile=None):
     """Handle a repository link in one local call, without altering playback."""
     state.pop("usb_check", None)
     if not state.get("panel_ready"):
@@ -1301,6 +1413,8 @@ def launch_panel(meta, state, open_browser, selector, *, retain=False):
             state["browser_opened"] = open_panel(state["url"])
         if selector:
             state["usb_check"] = dict(status="skipped", reason="older_host")
+        if profile:
+            state["profile_error"] = "This active panel predates USB profiles."
         return state
     claimed = open_browser is None and not state["panel_open"]
     if claimed:
@@ -1309,7 +1423,16 @@ def launch_panel(meta, state, open_browser, selector, *, retain=False):
         state["browser_opened"] = open_panel(state["url"])
         if claimed and not state["browser_opened"]:
             request(meta, "panel-failed", {})
-    if selector and retain and state.get("host_version", 0) < 15:
+    pairing_error = None
+    if profile:
+        if state["host_version"] < 16:
+            pairing_error = "This active panel predates USB profiles."
+        else:
+            try:
+                request(meta, "pair", {"profile": profile})
+            except (OSError, ValueError, HTTPException) as exc:
+                pairing_error = str(exc)
+    elif selector and retain and state.get("host_version", 0) < 15:
         check = dict(status="skipped", reason="older_host")
     elif selector:
         try:
@@ -1328,6 +1451,8 @@ def launch_panel(meta, state, open_browser, selector, *, retain=False):
     # The user may have changed controls while the browser or USB check started.
     live = request(meta, "state?tracks=1")
     latest = live.pop("usb_check", None)
+    if pairing_error:
+        live["profile_error"] = pairing_error
     for field in ("panel_ready", "reused", "browser_opened"):
         if field in state:
             live[field] = state[field]
@@ -1372,6 +1497,15 @@ def panel_reply(summary, language):
     snapshot = text(f"{stamp} 采样 · {summary['frames']} 帧",
                     f"Sampled at {stamp} · {summary['frames']} frames")
     parts = [link, snapshot, target, scope, phase]
+    if summary.get("profile_error"):
+        parts.append(text("配对未完成", "Pairing failed") + " " + code(summary["profile_error"]))
+    if summary.get("device_profile"):
+        parts.append(text("受限输出", "Bounded output") + f" ±{summary['profile_max_offset']}")
+        if summary.get("device_armed"):
+            parts.append(text("尚未回中，首次运动前将慢速回中",
+                              "Not centered yet. First motion starts with slow centering"))
+        if summary.get("device_centering"):
+            parts.append(text("正在回中", "Centering"))
     standby = summary.get("usb_standby")
     check = summary.get("usb_check") or {}
     if isinstance(standby, dict):
@@ -1402,22 +1536,55 @@ def panel_reply(summary, language):
     return " · ".join(parts)
 
 
+def cue(args):
+    """Encode agent-selected constant values into the normal play/edit protocol."""
+    modules = {}
+    if args.l0:
+        modules["l0"] = dict(zip(("low", "high", "up_hz", "down_hz", "accel", "decel"),
+                                  args.l0))
+    for name in ("move", "tilt", "twist"):
+        values = getattr(args, name)
+        if not values:
+            continue
+        speed = values[-1]
+        fields = (dict(amp=values[0]) if name == "twist"
+                  else dict(x=values[0], y=values[1]))
+        fields.update(hz=abs(speed), dir=-1 if speed < 0 else 1)
+        if name != "move" and all(getattr(args, module) for module in MODULES):
+            fields["link"] = "independent"
+        modules[name] = fields
+    if not modules:
+        raise ValueError("Supply module settings for cue.")
+    if set(modules) == set(MODULES):
+        return "play", dict(ticket=args.payload, **modules)
+    return "edit", dict(ticket=args.payload, edits=modules)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session",
                         help="Stable chat ID. Defaults to one panel for this installation.")
     actions = ("launch", "start", "status", "config", "measure", "segment", "seal", "cycle",
                "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve",
-               "ports", "probe", "connect", "disconnect", "play", "edit")
+               "ports", "probe", "connect", "disconnect", "play", "edit", "cue")
     parser.add_argument("action", nargs="?", default="start", choices=actions)
     parser.add_argument("payload", nargs="?", default="{}",
                         help="JSON object or - to read UTF-8 JSON from stdin.")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--control", action="store_true",
+                        help="Compact current controls and program for a local chat agent.")
+    parser.add_argument("--l0", nargs=6, type=float,
+                        metavar=("LOW", "HIGH", "UP", "DOWN", "ACCEL", "DECEL"))
+    parser.add_argument("--move", nargs=3, type=float, metavar=("X", "Y", "SIGNED_HZ"))
+    parser.add_argument("--tilt", nargs=3, type=float, metavar=("X", "Y", "SIGNED_HZ"))
+    parser.add_argument("--twist", nargs=2, type=float, metavar=("AMP", "SIGNED_HZ"))
     output.add_argument("--brief", action="store_true",
                         help="Only show live panel and playback details for launch, start or status.")
     output.add_argument("--reply", choices=("zh-CN", "en"),
                         help="With launch, print a one-line Markdown reply instead of JSON.")
     usb = parser.add_mutually_exclusive_group()
+    usb.add_argument("--profile", metavar="NAME",
+                     help="With launch, attach a locally paired controller without moving it.")
     usb.add_argument("--check-usb", metavar="VID:PID",
                      help="With launch, check one matching USB controller and release it.")
     usb.add_argument("--attach-usb", metavar="VID:PID",
@@ -1433,11 +1600,17 @@ def main():
     parser.add_argument("--mm-total", type=float)
     parser.add_argument("--centered", action="store_true")
     args = parser.parse_args()
+    if args.action != "cue" and any(getattr(args, k) for k in MODULES):
+        parser.error("Module arguments require cue.")
+    if args.control and args.action not in ("status", "cue", "stop", "play", "edit"):
+        parser.error("--control requires status, cue, play, edit or stop.")
     if args.reply and args.action != "launch":
         parser.error("--reply requires launch.")
     if args.brief and args.action not in ("launch", "start", "status"):
         parser.error("--brief is only available for launch, start and status.")
     selector = args.check_usb if args.check_usb is not None else args.attach_usb
+    if args.profile is not None and (args.action != "launch" or not args.profile):
+        parser.error("--profile requires launch and a local profile name.")
     if selector is not None:
         if args.action != "launch":
             parser.error("--check-usb and --attach-usb require launch.")
@@ -1482,6 +1655,8 @@ def main():
         result = connect_preview(meta, port, args.mm_total)
     elif args.action == "disconnect":
         result = request(meta, "connection", {"action": "disconnect"})
+    elif args.action == "cue":
+        result = request(meta, *cue(args))
     else:
         result = request(meta, args.action, read_payload(args.payload))
     if args.action in ("start", "launch"):
@@ -1494,13 +1669,20 @@ def main():
             result["panel_error"] = str(exc)
     launch = args.open_browser
     if args.action == "launch":
-        result = launch_panel(meta, result, launch, selector, retain=args.attach_usb is not None)
+        result = launch_panel(meta, result, launch, selector, retain=args.attach_usb is not None,
+                              profile=args.profile)
         launch = False
     elif launch is None:
         launch = args.action == "start" and not result["reused"]
     if launch and meta and args.action != "close" and result.get("panel_ready", True):
         result["browser_opened"] = open_panel(meta["url"] + "/")
-    if args.reply:
+    if args.control:
+        keys = ("active", "target", "port", "device_profile", "device_armed", "device_ready",
+                "device_centering", "device_connected", "device_error", "profile_error",
+                "mode", "l0_only", "phase", "cycling", "stream_id", "frames", "ticket",
+                "current_segment", "track_lengths")
+        print(json.dumps({k: result[k] for k in keys if result.get(k) is not None}), flush=True)
+    elif args.reply:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")
         print(panel_reply(panel_summary(result), args.reply), flush=True)
