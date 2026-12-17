@@ -91,7 +91,8 @@ test("the native turn keeps the configured persona, and cannot select two confli
   assert.doesNotMatch(body.messages[0].content, /\b(?:dance|dancer|dancing|choreography|rhythm|storm|gentle rain)\b|跳舞|舞蹈|舞姿|灯柱舞蹈|风暴|细雨/iu);
   assert.equal(body.messages.at(-1).content, "Continue our conversation.");
   const format = body.response_format.json_schema.schema;
-  assert.deepEqual(format.required, ["reply", "intent", "scope"]);
+  assert.deepEqual(format.required, ["intent", "reply", "scope"]);
+  assert.deepEqual(Object.keys(format.properties), format.required);
   assert.ok(format.properties.intent.enum.includes("independent_cycle"));
   assert.ok(!format.properties.intent.enum.includes("follow_keep"));
   assert.equal(event.request.headers.get("x-osr-motion-turn"), "turn-1");

@@ -8,7 +8,8 @@ import re
 import time
 
 
-_FIELDS = {"usb", "identity", "firmware", "travel_ceiling_mm", "max_offset", "max_step"}
+_FIELDS = {"usb", "identity", "firmware", "travel_ceiling_mm", "max_step"}
+_FIRMWARE_TIMED = {"usb", "identity", "firmware", "use_device_ranges", "firmware_timed"}
 _FIRMWARE = ("TCode v0.3", "TCode v0.4")
 _MAX_ID_BYTES = 256
 
@@ -27,11 +28,39 @@ def _identity_bytes(value):
     return value.encode("utf-8")
 
 
-def load_profile(name):
-    """Load one named JSON profile. Never create a default or infer limits."""
+def _check_name(name):
     if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,249}", name)
             or re.fullmatch(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", name, re.I)):
         raise ValueError("Use a local profile name containing ASCII letters, digits, _ or -.")
+
+
+def shared_owner():
+    """Return the single-owner assignment only when explicitly configured locally."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    if not base.is_absolute():
+        raise ValueError("Device profile root must be an absolute path.")
+    path = base.resolve() / "osr-motion-lab" / "owner.json"
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("The shared panel assignment must be a local file.")
+        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("Cannot read the shared Motion Lab owner.json.") from exc
+    if (not isinstance(data, dict) or data.keys() != {"session", "profile"}
+            or not isinstance(data["session"], str)
+            or not re.fullmatch("panel-[0-9a-f]{24}", data["session"])):
+        raise ValueError("Expected a profile and panel session in owner.json.")
+    _check_name(data["profile"])
+    return data
+
+
+def load_profile(name):
+    """Load one named JSON profile. Never create a default or infer limits."""
+    _check_name(name)
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
     if not base.is_absolute():
         raise ValueError("Device profile root must be an absolute path.")
@@ -48,14 +77,26 @@ def load_profile(name):
         data = json.loads(raw, object_pairs_hook=_unique_object)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("Invalid device profile JSON.") from exc
-    if not isinstance(data, dict) or data.keys() != _FIELDS:
-        raise ValueError("Device profile requires exactly: " + ", ".join(sorted(_FIELDS)))
+    validate_profile(data)
+    return data
+
+
+def validate_profile(data):
+    """Require an explicit choice between a midpoint window and verified D2 ranges."""
+    if not isinstance(data, dict) or data.keys() not in (
+            _FIELDS | {"max_offset"}, _FIELDS | {"use_device_ranges"}, _FIRMWARE_TIMED):
+        raise ValueError("Device profile requires " + ", ".join(sorted(_FIELDS))
+                         + " and exactly one of max_offset or use_device_ranges.")
     if not isinstance(data["usb"], str) or not re.fullmatch(
             r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", data["usb"]):
         raise ValueError("Device profile usb must use hexadecimal VID:PID.")
     _identity_bytes(data["identity"])
     if data["firmware"] not in _FIRMWARE:
         raise ValueError("Device profile firmware must be TCode v0.3 or TCode v0.4.")
+    if "firmware_timed" in data:
+        if data["firmware_timed"] is not True or data["use_device_ranges"] is not True:
+            raise ValueError("Firmware timing requires explicit full device ranges.")
+        return
     travel = data["travel_ceiling_mm"]
     try:
         valid = type(travel) in (int, float) and math.isfinite(travel) and travel > 0
@@ -63,10 +104,16 @@ def load_profile(name):
         valid = False
     if not valid:
         raise ValueError("travel_ceiling_mm must be a positive finite number.")
-    for key, upper in (("max_offset", 1000), ("max_step", 20)):
-        if type(data[key]) is not int or not 1 <= data[key] <= upper:
-            raise ValueError(f"{key} must be an integer from 1 to {upper}.")
-    return data
+    if "use_device_ranges" in data:
+        if data["use_device_ranges"] is not True:
+            raise ValueError("use_device_ranges must be true when specified.")
+        step_limit = 80
+    else:
+        if type(data["max_offset"]) is not int or not 1 <= data["max_offset"] <= 1000:
+            raise ValueError("max_offset must be an integer from 1 to 1000.")
+        step_limit = 20
+    if type(data["max_step"]) is not int or not 1 <= data["max_step"] <= step_limit:
+        raise ValueError(f"max_step must be an integer from 1 to {step_limit}.")
 
 
 def verify_identity(link, firmware, profile):

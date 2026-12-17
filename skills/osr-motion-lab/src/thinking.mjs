@@ -1,10 +1,46 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const preferences = new Map();
+
+export function validProfileName(name) {
+  return typeof name === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,249}$/.test(name) &&
+    !/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(name);
+}
+
+// Both OpenCode plugins use the same explicit, local opt-in as paired.shared_owner().
+export async function readSharedOwner() {
+  const override = process.env.OSR_LAB_PROFILE?.trim();
+  if (override === "") return null;
+  const base = process.env.LOCALAPPDATA || join(homedir(), ".cache");
+  if (!isAbsolute(base)) throw new Error("Motion Lab requires an absolute profile directory.");
+  const file = join(base, "osr-motion-lab", "owner.json");
+  let info;
+  try { info = await lstat(file); }
+  catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  const expected = join(await realpath(base), "osr-motion-lab", "owner.json");
+  if (!info.isFile() || relative(expected, await realpath(file))) {
+    throw new Error("Motion Lab owner.json must be a regular local file without links.");
+  }
+  const text = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
+  let owner;
+  try { owner = JSON.parse(text); }
+  catch { throw new Error("Invalid Motion Lab owner.json."); }
+  // Neither allowed value contains a colon. Extra separators reveal duplicate
+  // fields that JSON.parse would otherwise silently overwrite.
+  if (!validProfileName(owner?.profile) || typeof owner.session !== "string" ||
+      !/^panel-[0-9a-f]{24}$/.test(owner.session) || Object.keys(owner).length !== 2 ||
+      text.split(":").length !== 3) {
+    throw new Error("Expected a profile and panel session in Motion Lab owner.json.");
+  }
+  return override === undefined || override === owner.profile ? owner : null;
+}
 
 function settingsPath(sessionID) {
   if (typeof sessionID !== "string" || !sessionID) throw new Error("A chat ID is required.");
@@ -80,19 +116,21 @@ export function configureThinking(body, enabled) {
 export default {
   id: "osr-think",
   async setup(ctx) {
+    const owner = await readSharedOwner();
     await ctx.command.transform(editor => editor.add({
       name: "osr-think",
       description: "Toggle thinking for this motion chat (on / off / status)",
       async execute({ sessionID, prompt }) {
+        const panelID = owner?.session ?? sessionID;
         const option = (prompt.text || "").trim().toLowerCase();
         if (option === "on" || option === "off") {
-          await writeThinking(sessionID, option === "on");
+          await writeThinking(panelID, option === "on");
         } else if (option && option !== "status" && option !== "--status") {
           await ctx.session.synthetic({ sessionID, description: "OSR thinking / 思考",
             text: "/osr-think on · /osr-think off · /osr-think", resume: false });
           return;
         }
-        const enabled = await readThinking(sessionID);
+        const enabled = await readThinking(panelID);
         const text = enabled
           ? "Thinking ON / 思考已开启。Applies to the next motion chat turn and its planner. / 下一轮回复和动作编排生效。"
           : "Thinking OFF / 思考已关闭。Fast mode for the next motion chat turn. / 下一轮使用快速模式。";

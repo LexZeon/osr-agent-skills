@@ -82,6 +82,34 @@ class LinkLaunchTest(unittest.TestCase):
         self.driver.Serial.assert_called_once()
         self.open.assert_not_called()
 
+    def test_shared_owner_reuses_live_panel_across_installations(self):
+        owner = Path(os.environ["LOCALAPPDATA"]) / "osr-motion-lab" / "owner.json"
+        owner.write_text(json.dumps(dict(session=self.meta["session"], profile="bench")))
+        with (patch("lab.installed_session", side_effect=AssertionError("isolated panel")),
+              patch("lab.launch_panel", side_effect=lambda meta, state, *a, **kw: state) as launch):
+            live = self.launch("--no-open")
+            self.assertEqual(live["url"], self.meta["url"] + "/")
+            self.assertEqual(launch.call_args.kwargs["profile"], "bench")
+            out = StringIO()
+            with patch.object(sys, "argv", ["lab.py", "status"]), redirect_stdout(out):
+                lab.main()
+            self.assertEqual(json.loads(out.getvalue())["session"], self.meta["session"])
+        self.driver.Serial.assert_not_called()
+
+    def test_invalid_shared_owner_cannot_redirect_or_replace_explicit_session(self):
+        owner = Path(os.environ["LOCALAPPDATA"]) / "osr-motion-lab" / "owner.json"
+        for invalid in ('{}', '{"session":"../folder","profile":"bench"}',
+                        '{"session":"panel-0123456789abcdef01234567","profile":"COM1"}'):
+            owner.write_text(invalid)
+            with self.assertRaises(ValueError):
+                self.launch()
+        out = StringIO()
+        args = ["lab.py", "--session", self.meta["session"], "status"]
+        with patch.object(sys, "argv", args), redirect_stdout(out):
+            lab.main()
+        self.assertEqual(json.loads(out.getvalue())["session"], self.meta["session"])
+        self.driver.Serial.assert_not_called()
+
     def test_reply_marks_each_live_sample_and_stop(self):
         lab.request(self.meta, "demo", {})
         playing = self.reply("en")

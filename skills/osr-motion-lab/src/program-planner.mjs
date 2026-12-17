@@ -400,7 +400,7 @@ function cyclePlan(allowed, current, units, sections, kinds, geometry) {
     };
   }
   return {
-    guide: "Emit first, then more. first.tracks gives one initial preset per enabled module; null retains that track and its clock, or holds it if no track exists. Additional presets go in more in each module's requested order. Emit every requested preset exactly once. A module with additional presets must have a non-null initial preset. A stationary preset needs a positive duration and zero frequency.",
+    guide: "Emit first, then more. first.tracks gives one initial preset per enabled module; null retains that track and its clock, or holds it if no track exists. Supply a complete preset for each module that should start moving. Additional presets go in more in each module's requested order. Emit every requested preset exactly once. A module with additional presets must have a non-null initial preset. A stationary preset needs a positive duration and zero frequency.",
     schema: object({
       first: record("cycle", { tracks: object(initial) }),
       more: array(appended.length === 1 ? appended[0] : { oneOf: appended }, extraCount,
@@ -464,6 +464,33 @@ function finitePlan(allowed, current, units, kinds, geometry) {
   };
 }
 
+// Bind a single explicit target ratio to the existing oscillators. "To" a
+// fraction scales the old rate; "by" a fraction is a different instruction.
+function globalRateChanges(instruction, allowed, tracks) {
+  const text = instruction.normalize("NFKC").trim().replace(/[。.!]+$/u, "");
+  const [request, rest, extra] = text.split(/\s*[,;。]\s*/u);
+  if (extra !== undefined || (rest && !/^(?:保持)?其[他余](?:参数|设置)?(?:都|保持)?(?:不变|照旧)$|^(?:(?:keep|keeping|leave|leaving) )?(?:everything else|the rest|all other settings) (?:unchanged|the same|as is)$/iu.test(rest))) return;
+  const zh = /^(?:请)?(?:把|将)?(?:全局|整体|所有模块的?)(?:运动)?(?:速度|频率)(?:放慢到|降到|降至|调到|调为|改为|设为|加快到)(?:现在|当前|原来)?的?\s*(.+)$/u;
+  const en = /^(?:please )?(?:set|change|scale|slow|reduce|increase) (?:the )?(?:(?:overall|global) (?:speed|rate)|all (?:speeds|rates)) to (.+?)(?: of (?:the |its )?(?:current|original) (?:speed|value|rate))?$/iu;
+  const value = (zh.exec(request) ?? en.exec(request))?.[1].toLowerCase();
+  if (!value) return;
+  const han = /^([零一二两三四五六七八九十百]+)分之([零一二两三四五六七八九十百]+)$/u.exec(value);
+  const fraction = /^(\d+)\s*\/\s*(\d+)$/u.exec(value);
+  const multiple = /^(\d*\.?\d+)\s*(%|x|×|倍)$/u.exec(value);
+  const factor = han ? chineseNumber(han[2]) / chineseNumber(han[1]) :
+    fraction ? Number(fraction[1]) / Number(fraction[2]) :
+    multiple ? Number(multiple[1]) / (multiple[2] === "%" ? 100 : 1) :
+    /^(?:a |one )?quarter$/u.test(value) ? .25 : /^(?:一半|half)$/u.test(value) ? .5 : undefined;
+  if (!Number.isFinite(factor) || factor <= 0) return;
+  return allowed.flatMap(name => tracks[name].flatMap(({settings}, index) =>
+    Object.keys(fields[name]).filter(key => fields[name][key] === hz).map(key => {
+      const before = settings[key];
+      const value = typeof before === "number" ? before * factor :
+        {points: before.points.map(knot => ({...knot, hz: knot.hz * factor}))};
+      return {field: name + "." + key, preset: index + 1, operation: "set", value};
+    })));
+}
+
 function editPlan(allowed, current, units, sections, instruction, spoken, kinds, geometry) {
   const paths = allowed.flatMap(name => Object.keys(fields[name]).map(field => name + "." + field));
   if (allowed.includes("l0")) paths.push("l0.span");
@@ -511,11 +538,13 @@ function editPlan(allowed, current, units, sections, instruction, spoken, kinds,
   const direct = known.length && combined.some(t => preserved.test(t)) &&
     !units.seconds.size && !countChanges &&
     !combined.some(t => individuallyIndexed.test(t) || otherSetting.test(t) || layoutChange.test(t));
-  return {
-    ...(direct ? { fixed: { action: "edit", changes: known.map(field => ({
+  const fixed = globalRateChanges(instruction, allowed, current.tracks) ??
+    (direct && known.map(field => ({
       field, preset: 0, operation: "set", value: commitments[field],
-    })) } } : {}),
-    guide: "Edit only the selected fields, using one change for each specified value. preset=0 applies to all existing presets on this track, otherwise use a one-based preset index. set accepts a speed curve or a constant-rate radius ramp in its respective field. For a relative change, toward_min or toward_max moves a scalar, each speed ordinate, or a ramp's destination by the chosen fraction (0..1) toward its bound. Relative frequency edits retain zero speed. Relative radius-ramp edits continue from the current radius at the existing radial rate. l0.span adjusts travel width around each preset's existing center. Empty changes retain current settings.",
+    })));
+  return {
+    ...(fixed ? { fixed: { action: "edit", changes: fixed } } : {}),
+    guide: "Edit only the selected fields, using one change for each specified value. preset=0 applies to all existing presets on this track, otherwise use a one-based preset index. set accepts a speed curve or a constant-rate radius ramp in its respective field. For a relative change, toward_min or toward_max moves a scalar, each speed ordinate, or a ramp's destination by the chosen fraction (0..1) toward its bound. Relative frequency edits retain zero speed. To start a held vertical track, set l0.up_hz and l0.down_hz to positive rates and give it a nonzero l0.span. For circle size edit both x and y radii. The hz field controls angular speed. Relative radius-ramp edits continue from the current radius at the existing radial rate. l0.span adjusts travel width around each preset's existing center. Empty changes retain current settings.",
     schema: array(record("edit", { changes: array(change, 0, 128) }), 1, 1),
     reader: emit => recordReader(emit, 1, 32768),
     decode(item) {

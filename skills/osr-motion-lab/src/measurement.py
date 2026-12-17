@@ -4,6 +4,16 @@ import json
 from motion import AXES, LIMIT
 
 
+def output_window(limits, axis, fixed=False):
+    """Return the axis's own midpoint and full effective width, before gains."""
+    low, high = limits[axis]
+    width = high - low
+    if not fixed and axis in ("L1", "L2", "R1", "R2"):
+        bottom, top = limits["L0"]
+        width *= (top - bottom) / LIMIT
+    return (low + high) / 2, width
+
+
 def coordinate(value):
     if type(value) is not int or not 0 <= value <= LIMIT:
         raise ValueError("指令坐标须为 0～9999 的整数。")
@@ -18,6 +28,7 @@ class Measurement:
         self.value = 5000
         self.live = True
         self.last_line = None
+        self.fixed_window = False
         self.limits = dict.fromkeys(AXES, (0, LIMIT))
         if settings and settings.is_file():
             data = json.loads(settings.read_text(encoding="utf-8"))
@@ -49,11 +60,11 @@ class Measurement:
         self.save()
 
     def mapped(self, axis, normalized_code):
-        low, high = self.limits[axis]
-        return round(low + (high-low) * normalized_code / LIMIT)
+        center, width = output_window(self.limits, axis, self.fixed_window)
+        return round(center + (normalized_code / LIMIT - 0.5) * width)
 
     def normalized(self, axis, pos):
-        low, high = self.limits[axis]
-        if low == high:
+        center, width = output_window(self.limits, axis, self.fixed_window)
+        if not width:
             return 0.5
-        return min(1.0, max(0.0, (pos-low)/(high-low)))
+        return min(1.0, max(0.0, 0.5 + (pos - center) / width))

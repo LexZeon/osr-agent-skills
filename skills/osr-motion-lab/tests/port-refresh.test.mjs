@@ -32,9 +32,21 @@ function inventory(...names) {
 // Run the actual panel's state polls, advancing a virtual clock without WebGL or USB.
 async function panel(t, {crypto, language, standby} = {}) {
   const nodes = {};
+  const limitInputs = [];
   const el = id => nodes[id] ??= element();
   const document = Object.assign(element(), {
-    hidden: false, getElementById: el, createElement: element, querySelectorAll: () => [],
+    hidden: false, getElementById: el, querySelectorAll: () => [],
+    createElement(tag) {
+      const node = element();
+      if (tag === "input") {
+        node.setCustomValidity = noop;
+        node.reportValidity = () => node.valueAsNumber >= node.min && node.valueAsNumber <= node.max;
+        Object.defineProperty(node, "valueAsNumber", {get: () => Number(node.value)});
+        Object.defineProperty(node.validity, "valid", {get: node.reportValidity});
+        limitInputs.push(node);
+      }
+      return node;
+    },
   });
   const select = el("device-port");
   select.replaceChildren(new Option("Auto", "auto"));
@@ -56,7 +68,7 @@ async function panel(t, {crypto, language, standby} = {}) {
   }};
   const window = Object.assign(element(), {crypto, OSRLocale: locale});
   const view = {
-    el, select, state, document, window, scans: 0, ports: inventory(),
+    el, select, state, document, window, limitInputs, scans: 0, ports: inventory(),
     stateHeaders: [], portHeaders: [], closes: [], connections: [],
     async advance(ms) {
       now += ms;
@@ -427,6 +439,174 @@ test("paired hardware waits for chat, centers and loops without entering calibra
   assert.equal(el("status").textContent, "Device disconnected");
   assert.equal(el("profile-limit").textContent, "");
   assert.equal(el("output-code").textContent, "—");
+});
+
+test("full-range profiles show the reported ranges and preserve speed bounds and live measurement", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state, window} = view;
+  const limits = {L0: [0, 9999], L1: [1200, 8800], L2: [2200, 7800],
+    R0: [100, 9900], R1: [200, 9800], R2: [300, 9700]};
+  const measure = {active: false, axis: "L0", limits, value: 5000, live: true};
+  Object.assign(state, pairedDevice, {profile_full_range: true, profile_max_offset: null,
+    measurement: measure, device_ranges: limits});
+  await view.advance(32);
+  assert.equal(el("hardware-status").textContent, "真机已连接 · 六轴全范围 · COM3");
+  assert.equal(el("status").textContent, "等待聊天动作指令");
+  assert.equal(el("profile-limit").textContent, "");
+  assert.equal(el("device-connected-travel").textContent, "180 毫米（未实测）");
+  Object.assign(state, {device_armed: false, device_centering: true, phase: "playing", cycling: true});
+  await view.advance(32);
+  assert.equal(el("status").textContent, "正在慢速回中");
+  Object.assign(state, {device_centering: false, device_ready: true});
+  await view.advance(32);
+  assert.equal(el("status").textContent, "正在循环播放");
+  assert.equal(el("device-state").textContent, "已就绪 · 六轴全范围");
+  assert.equal(el("measure-enter").disabled, false);
+  const requests = [];
+  view.measure = command => {
+    requests.push(command);
+    if (command.action === "enter") {
+      measure.active = true;
+      Object.assign(state, {phase: "measuring", cycling: false});
+    } else if (command.action === "axis") {
+      measure.axis = command.axis;
+    } else if (command.action === "position") {
+      measure.value = command.value;
+      state.positions[command.axis] = 5100;
+      state.tcode = command.axis + "5100I50";
+    } else if (command.action === "exit") {
+      measure.active = false;
+      state.phase = "holding";
+    }
+  };
+  el("measure-enter").click();
+  await setImmediate();
+  assert.equal(el("controls-title").textContent, "真机测量 · 六轴全范围");
+  assert.match(el("hardware-limits-note").textContent, /0～9999.*单步.*L0 联动/);
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.equal(el("device-state").textContent, "Hardware measurement · Full device range");
+  assert.equal(el("device-connected-travel").textContent, "180 mm (unmeasured)");
+  for (const [axis, [low, high]] of Object.entries(limits)) {
+    el("measure-axis").change({target: {value: axis}});
+    await setImmediate();
+    assert.equal(el("measure-range").min, low);
+    assert.equal(el("measure-range").max, high);
+    assert.match(el("hardware-limits-note").textContent, /Speed and step limits.*L0 linkage/);
+    el("measure-range").valueAsNumber = 6100;
+    el("measure-range").input();
+    await setImmediate();
+    assert.deepEqual(requests.at(-1), {action: "position", axis, value: 6100});
+    assert.equal(el("measure-output").textContent, "COM3 · " + axis + " · Target 6100 · Sent 5100");
+  }
+  el("measure-exit").click();
+  await setImmediate();
+  assert.equal(el("device-state").textContent, "Ready · Full device range");
+  assert.equal(el("manual-controls").hidden, true);
+  assert.equal(el("measure-output").hidden, true);
+  assert.equal(el("stop").disabled, false);
+  assert.equal(el("device-disconnect").disabled, false);
+  assert.deepEqual(view.connections, []);
+});
+
+test("paired full range uses measured L0 limits and can widen them within D2", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state, window, limitInputs} = view;
+  const device = Object.fromEntries(el("measure-axis").options.map(({value}) => [value, [100, 9900]]));
+  const limits = {...device};
+  const measure = {active: true, axis: "L0", limits, value: 5000, live: false};
+  Object.assign(state, pairedDevice, {device_ranges: device, measurement: measure,
+    profile_full_range: true, profile_max_offset: null, firmware_timed: true, travel_ceiling_mm: null,
+    device_centering: true, device_armed: false, phase: "measuring"});
+  const requests = [];
+  view.measure = command => {
+    requests.push(command);
+    const {action, axis, value} = command;
+    if (action === "position") measure.value = value;
+    if (action === "lower") limits[axis] = [value, limits[axis][1]];
+    if (action === "upper") limits[axis] = [limits[axis][0], value];
+    if (action === "limits") limits[axis] = [command.low, command.high];
+    state.profile_measured = limits.L0[0] !== 100 || limits.L0[1] !== 9900;
+  };
+  await view.advance(32);
+  const [low, high] = limitInputs;
+  assert.equal(low.disabled, true);
+  assert.equal(el("measure-lower").disabled, true);
+  Object.assign(state, {device_centering: false, device_ready: true});
+  await view.advance(32);
+  assert.equal(el("measure-limits").hidden, false);
+  assert.equal(low.disabled, false);
+  for (const [action, value] of [["lower", 1800], ["upper", 8200]]) {
+    const button = el("measure-" + action);
+    assert.equal(button.hidden, false);
+    assert.equal(button.disabled, false);
+    el("measure-value").value = value;
+    el("measure-value").change();
+    await setImmediate();
+    button.click();
+    await setImmediate();
+    assert.deepEqual(requests.at(-1), {action, axis: "L0", value});
+  }
+  assert.equal(el("measure-range").min, 1800);
+  assert.equal(el("measure-range").max, 8200);
+  assert.equal(el("measure-value").max, 8200);
+  assert.equal(el("hardware-status").textContent, "真机已连接 · 测量范围 · COM3");
+  assert.match(el("profile-limit").textContent, /L0 联动.*1800～8200/);
+  assert.match(el("hardware-limits-note").textContent, /1800～8200.*100～9900/);
+  assert.equal(low.min, 100);
+  assert.equal(high.max, 9900);
+  low.value = 0;
+  low.change();
+  assert.equal(requests.length, 4, "cannot widen beyond the device bounds");
+  low.value = 500;
+  low.change();
+  await setImmediate();
+  assert.deepEqual(requests.at(-1), {action: "limits", axis: "L0", low: 500, high: 8200});
+  assert.equal(el("measure-range").min, 500);
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.equal(el("device-state").textContent, "Hardware measurement · Measured range");
+  assert.match(el("profile-limit").textContent, /500–8200/);
+  assert.match(el("hardware-limits-note").textContent, /500–8200.*100–9900/);
+  assert.equal(el("device-connected-travel").textContent, "Simulator sync · Device execution");
+  low.value = 100;
+  high.value = 9900;
+  high.change();
+  await setImmediate();
+  assert.equal(el("measure-range").max, 9900);
+  assert.equal(el("profile-limit").textContent, "");
+  assert.equal(el("device-state").textContent, "Hardware measurement · Full device range");
+  assert.deepEqual(view.connections, []);
+});
+
+test("firmware timing replaces the travel estimate without implying measured device speed", async t => {
+  const view = await panel(t, {language: "zh"});
+  const {el, state, window} = view;
+  const limits = Object.fromEntries(el("measure-axis").options.map(({value}) => [value, [0, 9999]]));
+  Object.assign(state, pairedDevice, {
+    profile_full_range: true, profile_max_offset: null, firmware_timed: true, travel_ceiling_mm: null,
+    device_ready: true, device_armed: false, phase: "measuring", device_ranges: limits,
+    measurement: {active: true, axis: "L0", limits, value: 6200, live: true},
+    tcode: "L05500I50", positions: {L0: 5500},
+  });
+  await view.advance(32);
+  assert.equal(el("device-connected-travel-label").textContent, "播放时序");
+  assert.equal(el("device-connected-travel").textContent, "模拟器同步 · 设备执行");
+  assert.match(el("hardware-limits-note").textContent, /0～9999.*L0 联动.*未读取真机速度反馈/);
+  assert.doesNotMatch(el("hardware-limits-note").textContent, /单步|限速|毫米/);
+  assert.match(el("measure-output").textContent, /目标 6200 · 已发指令 5500/);
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.equal(el("device-connected-travel-label").textContent, "Playback timing");
+  assert.equal(el("device-connected-travel").textContent, "Simulator sync · Device execution");
+  assert.match(el("hardware-limits-note").textContent, /no speed feedback/);
+  assert.doesNotMatch(el("hardware-limits-note").textContent, /step limits| mm/);
+  assert.equal(el("measure-output").textContent, "COM3 · L0 · Target 6200 · Sent 5500");
+  Object.assign(state, {firmware_timed: false, travel_ceiling_mm: 180});
+  await view.advance(32);
+  assert.equal(el("device-connected-travel").textContent, "180 mm (unmeasured)");
+  assert.match(el("hardware-limits-note").textContent, /step limits/);
+  assert.deepEqual(view.connections, []);
 });
 
 test("stop and disconnect are available during paired centering", async t => {

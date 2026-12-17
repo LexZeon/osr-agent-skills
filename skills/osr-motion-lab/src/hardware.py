@@ -23,8 +23,9 @@ except ImportError:
     # The browser preview and SIM work without the optional hardware driver.
     serial = list_ports = None
 
+from measurement import output_window
 from motion import AXES, LIMIT, _coupling_gains
-from paired import verify_identity
+from paired import validate_profile, verify_identity
 
 
 INTERVAL_MS = 25
@@ -284,7 +285,8 @@ class UsbStandby:
         return sink
 
     def transfer_profile(self, profile):
-        """Keep the verified handle and its physical scale, narrow the working range."""
+        """Keep the verified D2 scale and apply the selected profile limits."""
+        validate_profile(profile)
         if self.selector != usb_pair(profile["usb"]) or not self.online():
             raise ValueError("The paired USB controller is unavailable.")
         # D2 may still be streaming accessory axes after R2. Wait for a
@@ -300,17 +302,26 @@ class UsbStandby:
         finally:
             self._link.timeout = timeout
         verify_identity(self._link, self.firmware, profile)
+        if profile.get("firmware_timed"):
+            sink = HardwareSink(self._link, self.firmware, self.ranges, None,
+                                confirmed_center=False, firmware_timed=True)
+            self._link = None
+            return sink
         sink = HardwareSink.from_verified(
             self._link, self.firmware, self.ranges, profile["travel_ceiling_mm"])
-        offset = profile["max_offset"]
-        bounds = {a: (p - offset, p + offset) for a, p in sink.positions.items()}
-        if any(lo < self.ranges[a][0] or hi > self.ranges[a][1]
-               for a, (lo, hi) in bounds.items()):
-            raise ValueError("Paired window exceeds controller limits.")
-        # The travel ceiling applies to the entire D2 span, not this window.
-        sink.ranges = MappingProxyType(_ranges(bounds))
-        sink.step = {a: min(profile["max_step"], v) for a, v in sink.step.items()}
-        sink.profile_max_offset = offset
+        if profile.get("use_device_ranges") is True:
+            sink.profile_full_range = True
+        else:
+            offset = profile["max_offset"]
+            bounds = {a: (p - offset, p + offset) for a, p in sink.positions.items()}
+            if any(lo < self.ranges[a][0] or hi > self.ranges[a][1]
+                   for a, (lo, hi) in bounds.items()):
+                raise ValueError("Paired window exceeds controller limits.")
+            # The travel ceiling applies to the entire D2 span, not this window.
+            sink.ranges = MappingProxyType(_ranges(bounds))
+            sink.profile_max_offset = offset
+        sink._step_limit = profile["max_step"]
+        sink.step = {a: min(sink._step_limit, v) for a, v in sink.step.items()}
         self._link = None
         return sink
 
@@ -356,9 +367,12 @@ class HardwareSink:
     """Send bounded positions at a fixed interval; never open an active move."""
 
     def __init__(self, link, firmware, ranges, mm_total, *, device_ranges=None,
-                 confirmed_center=True, clock=time.monotonic):
-        if (type(mm_total) not in (int, float) or not math.isfinite(mm_total)
-                or mm_total <= 0):
+                 confirmed_center=True, clock=time.monotonic, firmware_timed=False):
+        self.firmware_timed = firmware_timed is True
+        if self.firmware_timed and mm_total is not None:
+            raise ValueError("Firmware timing does not use a travel estimate.")
+        if not self.firmware_timed and (type(mm_total) not in (int, float)
+                                        or not math.isfinite(mm_total) or mm_total <= 0):
             raise ValueError("Measured full L0 travel must be positive.")
         # An interval must permit at least one integer step within the speed
         # ceiling, otherwise the coordinate representation is too coarse.
@@ -371,7 +385,9 @@ class HardwareSink:
         stroke_span = working["L0"][1] - working["L0"][0]
         self.calibrated_span = stroke_span
         self.profile_max_offset = None
+        self.profile_full_range = self.firmware_timed
         self.mm_total = mm_total
+        self._step_limit = MAX_STEP
         step = self._stroke_step(working)
         if step < 1:
             raise ValueError("Full L0 travel exceeds this controller's step resolution.")
@@ -384,6 +400,7 @@ class HardwareSink:
         }
         self.active = True
         self.ready = confirmed_center is True
+        self._can_restore = not self.ready
         self._center_stage = None
         self._center_intervals = None
         self.last_tcode = ""
@@ -431,45 +448,56 @@ class HardwareSink:
         bounds = dict(ranges)
         for axis, gain in (("L1", translation), ("L2", translation),
                            ("R1", tilt), ("R2", tilt)):
-            low, high = bounds[axis]
-            half = (high - low) / 2 * min(1, gain)
-            center = (low + high) / 2
-            bounds[axis] = (math.ceil(center - half - 1e-9),
-                            math.floor(center + half + 1e-9))
+            center, width = output_window(ranges, axis, self.profile_max_offset is not None)
+            half = width * min(1, gain) / 2
+            # A very short measured travel can leave just a half-integer center.
+            bounds[axis] = (min(round(center), math.ceil(center - half - 1e-9)),
+                            max(round(center), math.floor(center + half + 1e-9)))
         return bounds
 
     def _stroke_step(self, ranges):
+        if self.firmware_timed:
+            return self._step_limit
         span = min(self.calibrated_span, ranges["L0"][1] - ranges["L0"][0])
-        return math.floor(min(MAX_STEP, INTERVAL_MS / 1000
+        return math.floor(min(self._step_limit, INTERVAL_MS / 1000
                               * SPEED_MM_S * span / self.mm_total))
 
-    def set_ranges(self, limits):
-        """Adopt calibrated ranges while holding the last commanded pose.
-
-        The D2-advertised device bounds and the initial millimetres-per-code
-        calibration remain independent of later working-range edits.
-        """
+    def _checked_ranges(self, limits):
         if self.profile_max_offset is not None:
             raise ValueError("A paired device's working window is fixed.")
         if not self.active:
             raise OSError("Hardware connection is closed.")
-        if not self.ready:
-            raise ValueError("Complete hardware centering before calibrating ranges.")
         proposed = _ranges(limits)
         for axis, (low, high) in proposed.items():
             device_low, device_high = self.device_ranges[axis]
             if low < device_low or high > device_high:
                 raise ValueError(f"Calibrated range for {axis} exceeds the device's D2 bounds.")
+        step = self._stroke_step(proposed)
+        if step < 1:
+            raise ValueError("Calibrated L0 range is too narrow for the configured speed ceiling.")
+        return MappingProxyType(proposed), step
+
+    def restore_ranges(self, limits):
+        """Load saved working ranges before any centering, without commanding a pose."""
+        if not self._can_restore or self.ready or self.centering:
+            raise ValueError("Restore working ranges before starting hardware centering.")
+        self.ranges, self.step["L0"] = self._checked_ranges(limits)
+        # These are the pending centering targets, not measured positions.
+        self.positions = self._center_pose()
+
+    def set_ranges(self, limits):
+        """Adopt measured ranges while retaining the last pose and D2 calibration."""
+        proposed, step = self._checked_ranges(limits)
+        if not self.ready or self.centering:
+            raise ValueError("Complete hardware centering before calibrating ranges.")
+        for axis, (low, high) in proposed.items():
             if not low <= self.positions[axis] <= high:
                 raise ValueError(f"Calibrated range for {axis} excludes the current commanded position.")
         envelope = self._envelope(self.positions["L0"], proposed)
         for axis in AXES[1:]:
             if not envelope[axis][0] <= self.positions[axis] <= envelope[axis][1]:
                 raise ValueError(f"Calibrated range for {axis} violates the current L0 coupling envelope.")
-        step = self._stroke_step(proposed)
-        if step < 1:
-            raise ValueError("Calibrated L0 range is too narrow for the configured speed ceiling.")
-        self.ranges = MappingProxyType(proposed)
+        self.ranges = proposed
         self.step["L0"] = step
 
     def _stroke_with_fixed_auxiliary(self, desired):
@@ -562,7 +590,7 @@ class HardwareSink:
                 pass
             raise OSError("USB serial connection lost. Reconnect and recalibrate.")
 
-    def _dispatch(self, candidate, axes, interval):
+    def _dispatch(self, candidate, axes, interval, *, streaming=False):
         line = " ".join(f"{axis}{candidate[axis]:04d}I{interval}"
                         for axis in axes) + "\n"
         data = line.encode("ascii")
@@ -571,10 +599,12 @@ class HardwareSink:
         self.last_tcode = line
         # Wait out the entire interval from successful dispatch. Never catch
         # up missed frames after a stalled engine tick or write.
-        self.next_frame = self.clock() + interval / 1000 + len(data) * 10 / BAUD
+        self.next_frame = self.clock() + len(data) * 10 / BAUD
+        if not streaming:
+            self.next_frame += interval / 1000
         return dict(self.positions), interval
 
-    def send(self, targets, *, l0_only=False):
+    def send(self, targets, *, l0_only=False, preview_interval=None):
         """Return last dispatched positions and an interval, if a frame sent."""
         if not self.active:
             raise OSError("Hardware connection is closed.")
@@ -583,6 +613,13 @@ class HardwareSink:
         target = self.constrain_target(targets, l0_only)
         if self.clock() < self.next_frame:
             return dict(self.positions), None
+        if self.firmware_timed and preview_interval is not None:
+            # The preview clock schedules the next sample. The controller
+            # interpolates this frame as the next one travels over USB.
+            if type(preview_interval) is not int or not 1 <= preview_interval <= 100:
+                raise ValueError("Invalid preview frame interval.")
+            axes = ("L0",) if l0_only else AXES
+            return self._dispatch(target, axes, preview_interval, streaming=True)
         candidate = self._slew(target, l0_only)
         if candidate == self.positions:
             return dict(self.positions), None
@@ -605,13 +642,14 @@ class HardwareSink:
         distance = {a: max(center[a], LIMIT - center[a]) for a in AXES}
         auxiliary_ms = max(MIN_CENTER_MS, math.ceil(
             max(distance[a] for a in AXES[1:]) * INTERVAL_MS / MAX_STEP))
-        stroke_ms = max(MIN_CENTER_MS, math.ceil(
-            distance["L0"] * INTERVAL_MS / MAX_STEP),
-            math.ceil(distance["L0"] * self.mm_total / self.calibrated_span
-                      / SPEED_MM_S * 1000))
+        stroke_ms = max(MIN_CENTER_MS, math.ceil(distance["L0"] * INTERVAL_MS / MAX_STEP))
+        if not self.firmware_timed:
+            stroke_ms = max(stroke_ms, math.ceil(
+                distance["L0"] * self.mm_total / self.calibrated_span / SPEED_MM_S * 1000))
         if stroke_ms > MAX_CENTER_MS:
             raise ValueError("Calibrated L0 centering exceeds the permitted interval.")
         self._center_intervals = (auxiliary_ms, stroke_ms)
+        self._can_restore = False
         self._center_stage = "pending"
         self.ready = False
 

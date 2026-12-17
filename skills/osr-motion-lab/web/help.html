@@ -19,19 +19,24 @@
         </select>
       </label>
     </header>
+    <p><a href="https://github.com/LexZeon/osr-agent-skills" target="_blank" rel="noopener noreferrer"><span data-language-section="en">Original author · LexZeon on GitHub</span><span data-language-section="zh" lang="zh-CN" hidden>来自 GitHub · 原作者 LexZeon</span></a></p>
     <p data-language-section="en">Give a local agent the repository link and ask it to use <code>osr-motion-lab</code>. In an OpenCode project with the command installed, enter <code>/osr-motion-lab</code>. Check the output destination at the top of the panel, then describe the motion in the same chat. You can keep chatting or open this guide while a loop plays. Choose the interface language here and chat in the language you prefer.</p>
     <p data-language-section="zh" lang="zh-CN" hidden>把仓库链接发给本地 Agent，请它使用 <code>osr-motion-lab</code>。如果 OpenCode 项目已安装命令，也可输入 <code>/osr-motion-lab</code>。先看面板顶部显示的是模拟器还是真机，再回到同一聊天描述动作。聊天和查看帮助时，已提交的循环会继续运行。面板语言和聊天语言可分别选择。</p>
 
     <section aria-labelledby="paired">
       <h2 id="paired"><span data-language-section="en">Using a paired device</span><span data-language-section="zh" lang="zh-CN" hidden>使用已配对的真机</span></h2>
       <div data-language-section="en">
-        <p>Check for <strong>Hardware</strong>, the expected port and <strong>Waiting for a motion request</strong>. Keep the device unloaded and its path clear. Your first motion request or entry into measurement triggers slow centering. The panel shows commanded positions. The L0 travel bound is used only for speed calculations.</p>
-        <p>In measurement, select an axis and drag with <strong>Send while dragging</strong> on for live hardware output. With it off, choose <strong>Send position</strong> to move. The paired profile limits the range. Measurement leaves these limits unchanged. Exit measurement before requesting another loop.</p>
+        <p>Check for <strong>Hardware</strong>, the expected port and <strong>Waiting for a motion request</strong>. Keep the device unloaded and its path clear. Your first motion request or entry into measurement triggers slow centering.</p>
+        <p>When <strong>Playback timing</strong> shows <strong>Simulator sync · Device execution</strong>, commands follow the simulator’s timing and the device executes them. The panel displays commanded coordinates and receives no feedback on actual speed. If an L0 travel bound appears instead, it is used for speed calculations.</p>
+        <p>In measurement, select an axis and drag with <strong>Send while dragging</strong> on for live hardware output. With it off, choose <strong>Send position</strong> to move. <strong>Full device range</strong> uses the limits each axis reports. L0 linkage still applies. Exit measurement before requesting another loop.</p>
+        <p>For a full-range profile, choose <strong>Set lower limit</strong> and <strong>Set upper limit</strong> at the desired positions, or edit <strong>Axis limits</strong>. L0 linkage uses the saved L0 endpoints. The target slider stays within the current working range. To widen it, edit the table within the device-reported bounds. Keep the last commanded position inside the range and respect L0 linkage. Profiles with a fixed center offset keep their original limits.</p>
         <p>Use <strong>Stop</strong> to interrupt playback or centering. <strong>Disconnect</strong> releases the serial port. If pairing fails, check the reason shown in the panel or choose <strong>Return to simulator</strong>. Losing the preview connection can leave motion running.</p>
       </div>
       <div data-language-section="zh" lang="zh-CN" hidden>
-        <p>确认顶部显示「真机」、预期串口和「等待聊天动作指令」。请保持设备空载，确保活动区无遮挡。第一次发动作指令或进入测量时，设备会先慢速回中。画面显示指令坐标，L0 行程上界只用于限速计算。</p>
-        <p>进入测量后选一根轴，勾选「滑动即发送」即可用滑块实时控制真机。取消勾选后，点「发送当前位置」才会移动。配对范围固定，测量不会改写限位。先退出测量，再回到聊天请求新循环。</p>
+        <p>确认顶部显示「真机」、预期串口和「等待聊天动作指令」。请保持设备空载，确保活动区无遮挡。第一次发动作指令或进入测量时，设备会先慢速回中。</p>
+        <p>当「播放时序」显示「模拟器同步 · 设备执行」时，系统按模拟器节奏发送指令，由设备执行。画面显示指令坐标，未读取真机实际速度。如果面板显示 L0 行程上界，该数值只用于限速计算。</p>
+        <p>进入测量后选一根轴，勾选「滑动即发送」即可用滑块实时控制真机。取消勾选后，点「发送当前位置」才会移动。「六轴全范围」使用各轴报告的上下限，L0 联动仍生效。先退出测量，再回到聊天请求新循环。</p>
+        <p>使用全范围配对时，可在目标位置点「保存为下限」「保存为上限」，也可直接编辑「六轴指令范围」。L0 联动以保存的 L0 上下限为准。目标滑块只在当前工作范围内移动。要放宽范围，请在表格中修改上下限，保持在设备报告的范围内，包含最近一次指令位置并满足 L0 联动限制。固定中点偏移的配对配置仍保留原限位。</p>
         <p>点「停止」可中断播放或回中。「断开连接」会释放串口。配对失败时，面板会显示原因，也可点「返回模拟器」。若只是预览连接中断，真机可能仍在运动。</p>
       </div>
     </section>
@@ -66,13 +71,15 @@
         <p>Translation and tilt use a top-down view. X runs left to right and Y runs front to back. Each radius measures the distance from center to the end of that axis on a scale from 0 to 1. Set X to zero for front-to-back motion or Y to zero for side-to-side motion. An angle of 0° points right and 90° points forward. Choose an angle and set the speed to zero to hold that direction.</p>
         <p>All four modules accept a constant speed or a repeating speed curve from 0 to 3 Hz. Try “Move only front to back with a Y radius of 0.4. Increase the speed from 0 to 1 Hz over two seconds, then reduce it to 0 over two seconds and repeat.” L0 has separate upward and downward speeds and eases to a stop at each reversal. For translation, tilt and twist, speed determines how quickly each cycle advances.</p>
         <p>Each of the four radii can grow or shrink at a constant rate until it reaches its target. Try “Hold translation facing forward with zero orbital speed. Grow the Y radius from 0 to 0.4 over two seconds, then hold it there. Keep X at zero.” The angle stays fixed while Y grows by 0.2 per second.</p>
-        <p>The radii you set are base values. At the bottom, one-third, two-thirds and top of L0 travel, the translation multiplier is 0.5, 1, 3.5 and 0.5 respectively. The tilt multiplier is 1, 1, 1 and 0.5. Twist stays at 1. Multipliers change linearly between those points and apply even at a fixed angle. Each trace shows the last four seconds of commanded positions after scaling and limiting.</p>
+        <p>The radii you set are base values. At the bottom, one-third, two-thirds and top of the measured L0 range, translation gains are 0.5, 1, 3.5 and 0.5. Tilt gains are 1, 1, 1 and 0.5. Twist stays at 1. Gains change linearly between those heights, even at a fixed angle.</p>
+        <p>After applying the gain and clipping the result, Motion Lab scales L1, L2, R1 and R2 around their own measured midpoints. Each axis’s effective width equals its measured width multiplied by <code>(L0 upper limit − L0 lower limit) / 9999</code>. Shifting both measured L0 limits equally preserves the scale and midpoints. The agent’s motion endpoints leave calibration unchanged. R0 and fixed <code>max_offset</code> profiles skip this extra scaling. Each trace shows the last four seconds of output commands.</p>
       </div>
       <div data-language-section="zh" lang="zh-CN" hidden>
         <p>平移和倾斜都从上方看方向。X 是左右，Y 是前后。两个数分别表示从中心到端点的基准半径，取值 0 到 1。X 设为 0 只走前后，Y 设为 0 只走左右。0° 指向右，90° 指向前。设定角度并把速度设为零，就会停在该方位。</p>
         <p>四个模块都支持 0 到 3 Hz 的固定速度或循环曲线。可以说“平移只走前后，Y 半径 0.4。角速度在 2 秒内从 0 加到 1 Hz，再用 2 秒降回 0，重复”。L0 上下行可分别设置，换向时速度降到零。平移、倾斜和扭转的速度决定绕行相位推进的快慢。</p>
         <p>四个半径可以分别以恒定速率变大或缩小，到目标后保持。比如“平移角度保持正前方，绕行速度为零。Y 半径从 0 用两秒匀速增到 0.4 后保持，X 始终为零”。这时角度停住，Y 半径每秒仍增加 0.2。</p>
-        <p>设定的是基准半径。L0 经过底部、三分之一、三分之二和顶部时，平移倍率依次为 0.5、1、3.5、0.5，倾斜倍率为 1、1、1、0.5，扭转恒为 1。节点之间线性变化，固定角度时也会生效。轨迹卡绘制最近四秒经倍率和限位处理后的指令坐标。</p>
+        <p>设定的是基准半径。L0 经过测量范围的底部、三分之一、三分之二和顶部时，平移倍率依次为 0.5、1、3.5、0.5，倾斜倍率为 1、1、1、0.5，扭转恒为 1。节点之间线性变化，固定角度时也会生效。</p>
+        <p>应用倍率并裁剪后，L1、L2、R1、R2 围绕各自测量中点对称缩放。每根轴的有效行程宽度为该轴测量宽度乘以 <code>(L0 测量上限 − L0 测量下限) / 9999</code>。等量移动 L0 上下限会保留缩放比例和辅助轴中点。AI 设置的动作端点不改变测量基准。R0 和固定范围的 <code>max_offset</code> 配置不叠加这层缩放。轨迹卡显示最近四秒的指令坐标。</p>
       </div>
     </section>
 

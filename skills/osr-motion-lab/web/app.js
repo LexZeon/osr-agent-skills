@@ -213,8 +213,14 @@
     if (state?.target !== "hardware" || !state.device_connected || state.port === "SIM" ||
         !state.device_profile || state.profile_error) return "";
     if (state.device_centering) return "centering";
-    if (state.device_ready) return "limited";
+    if (state.device_ready) return "ready";
     return state.device_armed && !state.measurement?.active ? "armed" : "paused";
+  }
+
+  function pairedRangeLabel(state, measuring) {
+    if (state.profile_full_range && state.profile_measured) return measuring ? "manualMeasured" : "measured";
+    if (state.profile_full_range === true) return measuring ? "manualFull" : "full";
+    return measuring ? "manual" : "limited";
   }
 
   function renderDeviceConnection(state) {
@@ -236,7 +242,7 @@
     else if (action === "disconnect") key = "disconnecting";
     else if (state?.profile_error) key = "pairFailed";
     else if (held) key = "standby";
-    else if (paired) key = paired === "limited" && state.measurement?.active ? "manual" : paired;
+    else if (paired) key = paired === "ready" ? pairedRangeLabel(state, state.measurement?.active) : paired;
     else if (open) key = !state.device_ready ? "calibration" : state.measurement?.active ? "measuring" : "ready";
     else if (hardware) key = "offline";
     if (status.dataset.state !== key) status.dataset.state = key;
@@ -258,11 +264,16 @@
     el("device-details").hidden = !hardware;
     if (hardware) {
       setText(el("device-firmware"), state.firmware || "—");
-      const ceiling = state.device_profile && !Number.isFinite(state.mm_total);
-      const travel = ceiling ? state.travel_ceiling_mm : state.mm_total;
-      setText(el("device-connected-travel-label"), t(ceiling ? "device.profile.ceiling" : "device.travel"));
-      setText(el("device-connected-travel"), Number.isFinite(travel)
-        ? t(ceiling ? "device.profile.estimate" : "device.measuredValue", {travel}) : "—");
+      if (state.device_profile && state.profile_full_range && state.firmware_timed === true) {
+        setText(el("device-connected-travel-label"), t("device.profile.timing"));
+        setText(el("device-connected-travel"), t("device.profile.firmwareTimed"));
+      } else {
+        const ceiling = state.device_profile && !Number.isFinite(state.mm_total);
+        const travel = ceiling ? state.travel_ceiling_mm : state.mm_total;
+        setText(el("device-connected-travel-label"), t(ceiling ? "device.profile.ceiling" : "device.travel"));
+        setText(el("device-connected-travel"), Number.isFinite(travel)
+          ? t(ceiling ? "device.profile.estimate" : "device.measuredValue", {travel}) : "—");
+      }
       el("device-range-details").hidden = !open || !state.device_ranges;
       for (const {axis, value} of deviceRanges) {
         const range = state.device_ranges?.[axis];
@@ -532,12 +543,14 @@
     const hardwareOffline = hardware && !state.device_connected;
     const softwareSerial = hardware && state.port === "SIM";
     const paired = pairedPhase(state);
+    const full = paired && state.profile_full_range === true;
+    const measured = full && state.profile_measured === true;
     const measuring = state.measurement?.active;
     const calibration = hardware && !paired;
     const centering = state.device_centering === true;
     const ready = state.device_ready === true;
     el("stage-title").textContent = t(softwareSerial ? "hardware.simStage" : hardware ? "hardware.stage" : "stage.title");
-    el("controls-title").textContent = t(measuring ? paired ? "device.status.manual" :
+    el("controls-title").textContent = t(measuring ? paired ? "device.status." + pairedRangeLabel(state, true) :
       calibration && !softwareSerial ? "hardware.calibration" : "measure.title" :
       hardware && !softwareSerial ? "hardware.controls" : "controls.title");
     el("measure-exit").textContent = t(calibration ? "hardware.finishCalibration" : "measure.exit");
@@ -545,18 +558,21 @@
     el("limits-caption").textContent = t(hardware ? "hardware.limits" : "limits.caption");
     const notice = el("hardware-notice");
     notice.hidden = !hardware;
-    const limited = paired && !disconnected && Number.isInteger(state.profile_max_offset);
-    setText(el("profile-limit"), limited ? t("device.profile.limit", {offset: state.profile_max_offset}) : "");
+    const limited = paired && !full && !disconnected && Number.isInteger(state.profile_max_offset);
+    const l0 = measured && !disconnected && state.measurement?.limits?.L0;
+    setText(el("profile-limit"), l0 ? t("device.profile.measured", {low: l0[0], high: l0[1]}) :
+      limited ? t("device.profile.limit", {offset: state.profile_max_offset}) : "");
     if (hardware) {
       notice.dataset.connected = String(!hardwareOffline && !disconnected);
       const key = disconnected ? "hardware.unknownState" :
         softwareSerial ? hardwareOffline ? "hardware.simOffline" : "hardware.sim" :
-        hardwareOffline && state.device_error ? "hardware.failed" : hardwareOffline ? "hardware.disconnected" : "hardware.connected";
+        hardwareOffline && state.device_error ? "hardware.failed" : hardwareOffline ? "hardware.disconnected" :
+        measured ? "hardware.connectedMeasured" : full ? "hardware.connectedFull" : "hardware.connected";
       const message = t(key, {port: state.port || t("hardware.unknownPort")});
       if (el("hardware-status").textContent !== message) el("hardware-status").textContent = message;
       const note = disconnected ? "hardware.retryStop" : hardwareOffline || softwareSerial ? "" :
         paired && centering && measuring ? "device.profile.centeringManual" :
-        paired && paired !== "limited" ? "device.profile." + paired :
+        paired && paired !== "ready" ? "device.profile." + paired :
         ready ? "hardware.commanded" : "hardware.uncentered";
       setText(el("hardware-display-note"), note ? t(note) : "");
     }
@@ -587,8 +603,12 @@
     }
     if (!hint.hidden) {
       const axis = state.measurement.axis;
-      const [min, max] = (!paired && state.device_ranges?.[axis]) || state.measurement.limits[axis];
-      const message = t(paired ? "device.profile.manualHint" : "hardware.limitHint", {min, max});
+      const [low, high] = state.measurement.limits[axis];
+      const [min, max] = ((!paired || full) && state.device_ranges?.[axis]) || [low, high];
+      const message = t(measured ? "device.profile.measuredHint" :
+        full && state.firmware_timed === true ? "device.profile.firmwareHint" :
+        full ? "device.profile.fullHint" : paired ? "device.profile.manualHint" : "hardware.limitHint",
+        {low, high, min, max});
       if (hint.textContent !== message) hint.textContent = message;
     }
     const note = el("thinking-note");
@@ -600,13 +620,14 @@
   function applyControls(state) {
     const measure = state.measurement;
     const paired = Boolean(pairedPhase(state));
+    const fixedLimits = paired && state.profile_full_range !== true;
     const active = Boolean(measure?.active);
     el("controls-title").closest(".controls").classList.toggle("is-measuring", active);
     el("measure-exit").hidden = !active;
     el("measure-enter").hidden = !measure || active;
     el("manual-controls").hidden = !active;
-    el("measure-limits").hidden = !active || paired;
-    el("measure-lower").hidden = el("measure-upper").hidden = paired;
+    el("measure-limits").hidden = !active || fixedLimits;
+    el("measure-lower").hidden = el("measure-upper").hidden = fixedLimits;
     const hardware = state.target === "hardware";
     el("mode-controls").hidden = active;
     el("demo").closest(".playback").hidden = active;
@@ -620,11 +641,12 @@
     if (connecting) el("stop").disabled = false;
     const canCenter = hardware && active && !state.profile_error;
     const centering = state.device_centering === true;
-    el("measure-lower").disabled = el("measure-upper").disabled = paired;
+    el("measure-lower").disabled = el("measure-upper").disabled =
+      fixedLimits || !active || switching || hardware && (!state.device_ready || centering || hardwareOffline);
     if (paired) {
       el("demo").disabled = true;
       if (centering) el("measure-enter").disabled = true;
-      for (const row of limitRows) row.low.disabled = row.high.disabled = true;
+      if (fixedLimits) for (const row of limitRows) row.low.disabled = row.high.disabled = true;
     }
     el("center-all").disabled = !canCenter || hardwareOffline || centering || switching;
     el("centering-stop").disabled = !canCenter || hardwareOffline || !centering || switching;
@@ -721,7 +743,7 @@
   function renderPlayback(state) {
     const hardwareOffline = Boolean(state.profile_error) || state.target === "hardware" && !state.device_connected;
     const paired = pairedPhase(state);
-    const pending = paired && paired !== "limited";
+    const pending = paired && paired !== "ready";
     const playing = !hardwareOffline && !pending && state.phase === "playing";
     const cycling = state.cycling && playing;
     for (const trace of traces) {
@@ -943,7 +965,8 @@
     if (!lastState || disconnected || connectionAction || lastState.device_connecting || lastState.profile_error) return;
     if (lastState.target === "hardware" && !lastState.device_connected) return;
     if (pairedPhase(lastState)) {
-      if (["limits", "lower", "upper"].includes(action)) return;
+      if (["limits", "lower", "upper"].includes(action) &&
+          (lastState.profile_full_range !== true || !lastState.measurement?.active)) return;
       if (lastState.device_centering || (!lastState.device_ready && !["enter", "center_all"].includes(action))) return;
     }
     command("measure", {action, ...extra});

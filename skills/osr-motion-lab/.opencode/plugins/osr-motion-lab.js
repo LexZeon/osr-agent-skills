@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { readThinking, configureThinking } from "../../src/thinking.mjs";
+import { readThinking, configureThinking, readSharedOwner, validProfileName } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
@@ -31,7 +31,7 @@ function isRepositoryPrompt(event) {
     .replace(/^[\s，,、：:；;。.!！]+/u, "").replace(/[\s，,、：:；;。.!！]+$/u, "");
   return before ? !after && useSkill.test(before) : useSkill.test(after);
 }
-const hostVersion = 16;
+const hostVersion = 19;
 const panelVersion = state => state.host_version >= hostVersion ? "v0.12.5" : "旧版预览";
 function pairingError(state, profile) {
   if (state.profile_error) return state.profile_error;
@@ -92,7 +92,7 @@ const values = (...items) => ({type: "string", enum: items});
 const decisions = ["keep", "stop", ...["follow", "partial", "independent"].flatMap(
   choice => ["cycle", "edit", "once"].map(operation => choice + "_" + operation))];
 const turnFields = {
-  reply: {type: "string"}, intent: values(...decisions),
+  intent: values(...decisions), reply: {type: "string"},
   scope: values("current", "only_L0", "all_axes"),
 };
 const turnFormat = {type: "json_schema", json_schema: {name: "motion_turn", strict: true,
@@ -134,12 +134,12 @@ export function applyFollowEnding(value, userText) {
   return {...decision, operation: quote ? "once" : "cycle"};
 }
 const modePolicy = {
-  free: "Current mode: FREE CHOICE. Decide whether to follow, partially adopt, choose another motion, or keep the current program. Your visible answer expresses your choice. A repeating motion you choose plays across chat turns until replaced or stopped. Each preset duration controls when that module loops or switches. Use the matching _cycle for ongoing movement, _edit for changes to a loop, or _once when you choose a finite ending.",
-  semantic: "Current mode: FOLLOW. Start motion with follow_cycle by default; it plays across chat turns until replaced or stopped. After reply, set ending to the shortest exact quote from the current user's message that explicitly limits the WHOLE program to a duration, count, final hold or ending event. When there is no such wording use the empty string. Timing a preset, ramp, or repeating interval is internal to the loop; leave ending empty. Do not invent an ending. For an empty ending choose follow_cycle to start, or follow_edit to change a loop. For a stated ending choose follow_once. Use keep for questions and stop for immediate stops.",
+  free: "Current mode: FREE CHOICE. Use your existing persona and the conversation to choose follow, partial, independent, or keep. Choose intent first, then write a reply that matches it. For keep, leave playback unchanged and avoid promising any adjustments. A refusal to change the program is keep. Only choose stop for an explicit request to halt playback. Your visible answer expresses your choice. A repeating motion you choose plays across chat turns until replaced or stopped. Each preset duration controls when that module loops or switches. Use the matching _cycle for ongoing movement, _edit for changes to a loop, or _once when you choose a finite ending.",
+  semantic: "Current mode: FOLLOW. Choose the intent, then write the matching reply. A change to one or more settings while preserving the rest is follow_edit. Use keep only when no playback change is requested. Start motion with follow_cycle by default; it plays across chat turns until replaced or stopped. After reply, set ending to the shortest exact quote from the current user's message that explicitly limits the WHOLE program to a duration, count, final hold or ending event. When there is no such wording use the empty string. Timing a preset, ramp, or repeating interval is internal to the loop; leave ending empty. Do not invent an ending. For an empty ending choose follow_cycle to start, or follow_edit to change a loop. For a stated ending choose follow_once. Use keep for questions and stop for immediate stops.",
 };
 const decisionGuide = [
-  "Speak to the user of this motion simulator. Decide what you want to do. Write reply first, then label exactly what that reply chose in intent, then set scope.",
-  "intent: keep = leave playback as it is (including ordinary chat or questions); stop = stop playback. A request for a repeating movement takes a _cycle intent. A change to settings in an existing loop takes _edit. A finite sequence takes _once.",
+  "Address the user of the motion controller. The live target field identifies hardware or simulation. Decide what you want to do. Keep the reply and intent consistent. Set scope last.",
+  "intent: keep = leave playback as it is (including ordinary chat or questions); stop = the user explicitly asks to halt playback. A smaller or slower movement still plays. A request for a repeating movement takes a _cycle intent. A change to settings in an existing loop takes _edit. A finite sequence takes _once.",
   "For a movement join the choice and operation with an underscore. An isolated change to a field with other settings preserved takes _edit. Use keep when the whole program continues. Honor explicit stops, axis controls and manual measurement in either mode.",
   "reply: use the latest user's language unless they request a different one. For a motion request briefly describe your intention in ordinary words. Leave numeric settings, units and percentages out of the reply. Parameters are chosen later. Use future intent, never claim the change already happened. For questions answer directly, with measured values if useful. When asked which mode is active, name the mode selected in the preview in the user's language.",
   "scope: only_L0 when the user explicitly restricts playback to L0; all_axes when the user explicitly enables all axes; current otherwise. Editing L0 while preserving other modules keeps the current scope.",
@@ -187,7 +187,11 @@ export default {
     if (!root) throw new Error("Cannot find Motion Lab. Set OSR_LAB_PACKAGE to the directory containing SKILL.md and src/lab.py.");
     const python = process.env.OSR_LAB_PYTHON || (process.platform === "win32" ? "python" : "python3");
     // Only the installed host can opt in to a paired device, never the message.
-    const deviceProfile = process.env.OSR_LAB_PROFILE?.trim();
+    const owner = await readSharedOwner();
+    const deviceProfile = owner?.profile ?? process.env.OSR_LAB_PROFILE?.trim();
+    // The panel owns the preview, serial connection and thinking preference.
+    // Conversation IDs still own the transcript, turn state and notifications.
+    const panelFor = id => owner?.session ?? id;
     const plannerURL = new URL(process.env.OSR_LAB_PLANNER_URL || "http://127.0.0.1:11434/api/chat");
     if (!["http:", "https:"].includes(plannerURL.protocol) || !loopbackHosts.includes(plannerURL.hostname) ||
         plannerURL.username || plannerURL.password) {
@@ -199,13 +203,13 @@ export default {
       [action, ...(payload === undefined ? [] : [JSON.stringify(payload)])], signal);
     async function previewWriter(chat) {
       const base = process.env.LOCALAPPDATA || join(homedir(), ".cache");
-      const id = createHash("sha256").update(chat.id).digest("hex").slice(0, 32);
+      const id = createHash("sha256").update(chat.panelID).digest("hex").slice(0, 32);
       const path = join(base, "osr-motion-lab", id, "preview.json");
       let server;
       try { server = JSON.parse(await readFile(path, "utf8")); } catch { /* Older preview host. */ }
-      if (!server?.key || server.session !== chat.id || !chat.previewURL ||
+      if (!server?.key || server.session !== chat.panelID || !chat.previewURL ||
           new URL(chat.previewURL).origin !== server.url || new URL(server.url).hostname !== "127.0.0.1") {
-        return (action, payload) => invoke(chat.id, action, payload);
+        return (action, payload) => invoke(chat.panelID, action, payload);
       }
       return async (action, payload) => {
         const response = await fetch(new URL("/api/" + action, server.url), {
@@ -214,7 +218,7 @@ export default {
           body: JSON.stringify(payload),
         });
         const state = await response.json();
-        if (!response.ok || state.session !== chat.id) throw new Error(state.error || "模拟器未接受本次更新。");
+        if (!response.ok || state.session !== chat.panelID) throw new Error(state.error || "模拟器未接受本次更新。");
         return state;
       };
     }
@@ -224,7 +228,7 @@ export default {
     const commands = new Map();
     const shortcuts = new Map();
     function create(id, record = {}) {
-      const chat = { id, checkpoint: record.checkpoint || "", profile: record.profile || "",
+      const chat = { id, panelID: panelFor(id), checkpoint: record.checkpoint || "", profile: record.profile || "",
         excluded: new Set(record.excluded), inputs: new Set(),
         latest: null, job: null, dispatch: null, ready: false, error: "", timing: null, submitted: 0, firstText: null, previewURL: null };
       chats.set(id, chat);
@@ -232,8 +236,11 @@ export default {
     }
     const persist = chat => ctx.storage.set(key(chat.id), {
       checkpoint: chat.checkpoint, profile: chat.profile, excluded: [...chat.excluded],
+      ...(owner && {sharedSession: chat.panelID}),
     });
     for (const item of (await ctx.storage.scan({ prefix: "lab/", limit: 1000 })).entries) {
+      // Never redirect a previously independent chat into a new owner's panel.
+      if (item.value.sharedSession !== owner?.session || (owner && item.value.profile !== owner.profile)) continue;
       create(item.key.slice(4), item.value);
     }
     async function readPreview(chat, signal, includeTracks = false) {
@@ -246,11 +253,11 @@ export default {
           });
           if (reply.ok) {
             const state = await reply.json();
-            if (state.session === chat.id) return state;
+            if (state.session === chat.panelID) return state;
           }
         } catch { signal?.throwIfAborted(); }
       }
-      const state = await invoke(chat.id, "status", undefined, signal);
+      const state = await invoke(chat.panelID, "status", undefined, signal);
       chat.previewURL = state.active ? state.url : null;
       return state;
     }
@@ -463,7 +470,7 @@ export default {
       chat.requestID = null;
       chat.lastDecision = null;
       chat.replyContext = "";
-      chat.thinking = readThinking(sessionID);
+      chat.thinking = readThinking(chat.panelID);
       chat.timingStream = null;
       chat.timing = null;
       chat.error = "";
@@ -504,7 +511,7 @@ export default {
       chat.controls = state.control_revision;
       snapshot.modules = state.current_segment || null;
       snapshot.current_base_radii = state.current_radii || null;
-      chat.replyContext = "Current simulator readings: " + JSON.stringify(snapshot);
+      chat.replyContext = "Current motion controller readings: " + JSON.stringify(snapshot);
     }
     await ctx.session.hook("context", async event => {
       // A prompt hook cannot consume the user turn. The command has already
@@ -520,7 +527,7 @@ export default {
       if (chat.latest !== turnID) return;
       if (!state.active) { await forget(chat); return; }
       if (state.host_version < hostVersion) {
-        const migrated = await runPython(python, join(root, "src", "lab.py"), chat.id, ["start", "--no-open"]);
+        const migrated = await runPython(python, join(root, "src", "lab.py"), chat.panelID, ["start", "--no-open"]);
         if (migrated.host_version < 6) throw new Error("旧版预览正播放或测量。结束后输入 /osr-motion-lab 可更新。");
         chat.previewURL = migrated.url;
         Object.assign(state, migrated);
@@ -577,8 +584,8 @@ export default {
       if (chat.mode === "semantic") {
         body.temperature = 0;
         const schema = body.response_format.json_schema.schema;
-        schema.properties = {reply: schema.properties.reply, ending: {type: "string"},
-          intent: values(...semanticIntents), scope: schema.properties.scope};
+        schema.properties = {intent: values(...semanticIntents), reply: schema.properties.reply,
+          ending: {type: "string"}, scope: schema.properties.scope};
         schema.required = Object.keys(schema.properties);
       }
       const holding = chat.keepExplicit || requestsUnchangedPlayback(original);
@@ -635,7 +642,7 @@ export default {
             break;
           case "session.deleted":
             await forget(chat);
-            void invoke(chat.id, "close").catch(() => {});
+            if (!owner) void invoke(chat.panelID, "close").catch(() => {});
             break;
           default:
             cancel(chat);
@@ -655,13 +662,21 @@ export default {
         return;
       }
       const chat = chats.get(id);
+      const panelID = panelFor(id);
+      if (input === "--close" || input === "--stop") {
+        for (const attached of chats.values()) {
+          if (attached.panelID !== panelID) continue;
+          cancel(attached);
+          attached.latest = null;
+        }
+      }
       if (input === "--close") {
         await forget(chat);
-        await invoke(id, "close");
+        await invoke(panelID, "close");
         await tell("动作模拟器已关闭");
         return;
       }
-      const current = await invoke(id, "status");
+      const current = await invoke(panelID, "status");
       if (input === "--status") {
         if (!current.active) { await forget(chat); await tell("本聊天的模拟器未启动"); return; }
         const timing = chat?.timing;
@@ -669,7 +684,7 @@ export default {
           timing.first_frame_ms = Math.round(current.first_frame_at * 1000 - timing.completed_reply_at_ms);
         }
         const values = [["发送到首字", timing?.submitted_to_text_ms], ["回复完成到首段", timing?.first_segment_ms],
-          ["回复完成到模拟首帧", timing?.first_frame_ms], ["回复完成到规划完成", timing?.planner_done_ms]];
+          [current.target === "hardware" && current.port !== "SIM" ? "回复完成到串口首帧" : "回复完成到模拟首帧", timing?.first_frame_ms], ["回复完成到规划完成", timing?.planner_done_ms]];
         const details = values.filter(([, ms]) => Number.isFinite(ms)).map(([name, ms]) => name + " " + (ms / 1000).toFixed(2) + " 秒");
         const decision = chat?.lastDecision;
         if (decision) {
@@ -678,7 +693,7 @@ export default {
           if (["partial", "independent"].includes(decision.choice) && decision.instruction) details.push("采用意图 " + decision.instruction);
         }
         if (chat?.error) details.push(chat.error);
-        const issue = pairingError(current, chat?.profile);
+        const issue = pairingError(current, chat?.profile ?? owner?.profile);
         await tell("动作模拟器状态", [panelVersion(current), issue ? "配对未完成 · " + issue : targetLabel(current),
           current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "六轴",
           current.measurement?.active ? "手动测量中" : current.cycling ? "各模块循环中" : current.phase,
@@ -686,27 +701,27 @@ export default {
         return;
       }
       if (input === "--stop") {
-        if (chat) { cancel(chat); chat.latest = null; }
-        if (current.active) await invoke(id, "stop");
+        if (current.active) await invoke(panelID, "stop");
         await tell(current.target === "hardware" ? "动作已暂停 · 保持最后指令位置" : "模拟动作已暂停");
         return;
       }
       const options = parseStartOptions(tokens);
-      const profile = !tokens.length ? deviceProfile || "" : options.hardware ? "" : chat?.profile || "";
+      const profile = !tokens.length ? deviceProfile || "" : options.hardware ? "" : owner?.profile || chat?.profile || "";
       let state = current;
       if (!current.active || current.host_version < hostVersion || options.hardware || !tokens.length) {
-        const args = tokens.length ? ["start", "--open", ...options.launch] : ["launch"];
-        if (!tokens.length && profile) {
-          if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,249}$/.test(profile)) {
+        const launch = !tokens.length || (owner && !options.hardware);
+        const args = launch ? ["launch"] : ["start", "--open", ...options.launch];
+        if (launch && profile) {
+          if (!validProfileName(profile)) {
             throw new Error("OSR_LAB_PROFILE 需要已配对的本机配置名，限 1–250 个英文字母、数字、下划线和连字符，不能以连字符开头。");
           }
           args.push("--profile", profile);
         }
-        state = await runPython(python, join(root, "src", "lab.py"), id, args);
+        state = await runPython(python, join(root, "src", "lab.py"), panelID, args);
       }
       if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab 更新。");
       if (state.panel_ready === false) throw new Error("面板资源检查失败，请使用完整的技能目录。" + state.panel_error);
-      if (!tokens.length && (!state.active || !state.panel_ready || state.session !== id || !state.url)) {
+      if (!tokens.length && (!state.active || !state.panel_ready || state.session !== panelID || !state.url)) {
         throw new Error("未能确认本聊天的 Motion Lab 面板，请重试。");
       }
       const needsLink = state.browser_opened === false;
@@ -744,8 +759,8 @@ export default {
         const attached = chats.get(id);
         cancel(attached);
         attached.latest = null;
-        if (Object.keys(config).length) state = await invoke(id, "config", config);
-        if (demo) state = await invoke(id, "demo");
+        if (Object.keys(config).length) state = await invoke(panelID, "config", config);
+        if (demo) state = await invoke(panelID, "demo");
       }
       await tell("OSR 六轴控制面板", [
         panelVersion(state), targetLabel(state),
@@ -757,7 +772,7 @@ export default {
       ].filter(Boolean).join(" · "));
     }
     async function queueCommand(input, shortcutID) {
-      const id = input.sessionID;
+      const id = panelFor(input.sessionID);
       const pending = Promise.resolve(commands.get(id)).catch(() => {}).then(() => execute(input, shortcutID));
       commands.set(id, pending);
       try { await pending; } finally { if (commands.get(id) === pending) commands.delete(id); }

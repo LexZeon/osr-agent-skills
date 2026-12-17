@@ -23,7 +23,7 @@ import webbrowser
 
 from hardware import HardwareSink, check_usb_device, probe_device, serial_ports, usb_pair
 from measurement import Measurement, coordinate
-from paired import load_profile
+from paired import load_profile, shared_owner
 from motion import AXES, MODULES, Cycle, Engine, validate_segment
 from thinking import read_thinking, write_thinking
 
@@ -32,7 +32,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 16
+HOST_VERSION = 19
 LOOPBACK = build_opener(ProxyHandler({}))
 
 
@@ -126,6 +126,7 @@ class Playback:
         self.device_profile = None
         self.profile_error = None
         self.manual_target = None
+        self.cycle_target = None
         self.simulator_positions = dict.fromkeys(AXES, 5000)
         self.positions = dict(self.simulator_positions)
         self.simulator_measurement = Measurement(settings)
@@ -180,6 +181,10 @@ class Playback:
                 device_armed=bool(self.device_profile and self.hardware.active
                                   and not self.hardware.ready and not self.hardware.centering),
                 profile_max_offset=self.hardware.profile_max_offset if self.device_profile else None,
+                profile_full_range=bool(self.device_profile and self.hardware.profile_full_range),
+                profile_measured=bool(self.device_profile and self.hardware.profile_full_range
+                                      and self.hardware.ranges != self.hardware.device_ranges),
+                firmware_timed=bool(self.device_profile and self.hardware.firmware_timed),
                 travel_ceiling_mm=self.hardware.mm_total if self.device_profile else None,
                 device_ready=bool(self.hardware and self.hardware.active and self.hardware.ready),
                 device_centering=bool(self.hardware and self.hardware.active and self.hardware.centering),
@@ -223,6 +228,7 @@ class Playback:
         self.device_generation += 1
         self.positions = dict(sink.positions)
         self.measurement = measurement
+        measurement.fixed_window = sink.profile_max_offset is not None
         measurement.limits = dict(sink.ranges)
         measurement.select("L0" if self.l0_only else measurement.axis, self.positions)
         measurement.active = not profile
@@ -313,12 +319,20 @@ class Playback:
                     reason = report.get("reason", report["status"])
                     raise ValueError(f"Paired USB controller unavailable ({reason}).")
             sink = owner.transfer_profile(profile)
+            settings = None
+            if sink.profile_full_range and self.hardware_settings:
+                identity = [name, profile["usb"].lower(), profile["identity"], profile["firmware"]]
+                key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+                settings = self.hardware_settings.with_name(f"paired-{key}.json")
+            measured = Measurement(settings)
+            if settings and settings.is_file():
+                sink.restore_ranges(measured.limits)
             with self.lock:
                 if self.closing or self.connection_cancelled:
                     raise ValueError("Pairing cancelled.")
                 if self.hardware is None:
                     self.simulator_positions = dict(self.positions)
-                self.prepare_hardware(sink, Measurement(), name)
+                self.prepare_hardware(sink, measured, name)
                 sink = None
                 self.device_error = None
                 self.barrier = self.generation = self._next_generation()
@@ -446,6 +460,7 @@ class Playback:
         self.accepted_at = self.first_frame_at = None
         self.last_patch = None
         self.manual_target = None
+        self.cycle_target = None
         self.sealed = True
         self.phase = phase
         self.revision += 1
@@ -465,6 +480,8 @@ class Playback:
             raise ValueError("This setting has been superseded")
         if (mode, single) == (self.mode, self.l0_only):
             return
+        if single != self.l0_only:
+            self.cycle_target = None
         self.mode, self.l0_only = mode, single
         if single and self.measurement.active and self.measurement.axis != "L0":
             self.measurement.select("L0", self.positions)
@@ -667,6 +684,7 @@ class Playback:
                 return
             raise ValueError("Cycle patch generation already used")
         self.cycle.patch(data["edits"])
+        self.cycle_target = None
         self.last_patch = signature
         self.generation, self.sealed = stamp, True
         self.accepted_at, self.first_frame_at = time.time(), None
@@ -781,10 +799,14 @@ class Playback:
                 self.control_revision += 1
             return self.state()
 
-    def write_hardware(self, targets, l0_only=False):
+    def write_hardware(self, targets, l0_only=False, preview_interval=None):
         """Advance only the commanded positions confirmed by the serial sink."""
         try:
-            positions, interval = self.hardware.send(targets, l0_only=l0_only)
+            if preview_interval is None:
+                positions, interval = self.hardware.send(targets, l0_only=l0_only)
+            else:
+                positions, interval = self.hardware.send(
+                    targets, l0_only=l0_only, preview_interval=preview_interval)
         except Exception as exc:
             self.close_hardware(error=exc)
             return False
@@ -828,7 +850,10 @@ class Playback:
             self.frames += 1
         if self.hardware.ready:
             self.measurement.select(self.measurement.axis, self.positions)
-            self.align_engine()
+            if self.hardware.firmware_timed:
+                self.engine = Engine()
+            else:
+                self.align_engine()
             self.measurement.save()
             self.revision += 1
 
@@ -860,6 +885,19 @@ class Playback:
                         self.manual_target = None
                 return
             if self.cycle:
+                if self.hardware and not self.hardware.firmware_timed:
+                    # Sample the same 25 ms trajectory as the simulator. When a
+                    # waypoint needs several bounded writes, finish that waypoint
+                    # before advancing any of the four module clocks.
+                    if self.hardware.clock() < self.hardware.next_frame:
+                        return
+                    if self.cycle_target is not None:
+                        self.write_hardware(self.cycle_target, self.l0_only)
+                        if self.positions == self.cycle_target:
+                            self.cycle_target = None
+                        return
+                    if self.last_tick is not None:
+                        now = self.last_tick + FRAME_S
                 if self.cycle.advance(now, self.l0_only):
                     self.revision += 1
                 segment = self.cycle.current()
@@ -881,8 +919,13 @@ class Playback:
             targets = self.engine.step(segment, dt, l0_only=self.l0_only)
             if self.hardware:
                 mapped = {axis: self.measurement.mapped(axis, targets[axis]) for axis in AXES}
-                if not self.write_hardware(mapped, self.l0_only):
+                if self.cycle and not self.hardware.firmware_timed:
+                    mapped = self.hardware.constrain_target(mapped, self.l0_only)
+                interval = max(1, round(dt*1000)) if self.hardware.firmware_timed else None
+                if not self.write_hardware(mapped, self.l0_only, interval):
                     return
+                if self.cycle and not self.hardware.firmware_timed and self.positions != mapped:
+                    self.cycle_target = mapped
             else:
                 for axis in (("L0",) if self.l0_only else AXES):
                     self.positions[axis] = self.measurement.mapped(axis, targets[axis])
@@ -988,9 +1031,22 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def reject_with_body(self, code, message=None):
+        """Drain short rejected requests before Windows closes the socket."""
+        self.close_connection = True
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" not in self.headers and len(lengths) == 1
+                and len(lengths[0]) <= 5 and lengths[0].isdecimal()):
+            self.connection.settimeout(.25)
+            try:
+                self.rfile.read(min(int(lengths[0]), 8192))
+            except OSError:
+                pass
+        self.send_error(code, message)
+
     def valid_host(self):
         if self.headers.get("Host") != self.server.authority:
-            self.send_error(403)
+            self.reject_with_body(403)
             return False
         return True
 
@@ -999,17 +1055,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             return False
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or lengths not in ([], ["0"]):
-            # A short unread body can cause Windows to reset the socket before
-            # the client receives the error. Never reuse this connection.
-            self.close_connection = True
-            if ("Transfer-Encoding" not in self.headers and len(lengths) == 1
-                    and len(lengths[0]) <= 5 and lengths[0].isdecimal()):
-                self.connection.settimeout(.25)
-                try:
-                    self.rfile.read(min(int(lengths[0]), 8192))
-                except OSError:
-                    pass
-            self.send_error(400, "Preview reads must not include a request body")
+            self.reject_with_body(400, "Preview reads must not include a request body")
             return False
         return True
 
@@ -1050,11 +1096,11 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         origin, key = self.headers.get("Origin"), self.headers.get("X-Preview-Key", "")
         trusted = secrets.compare_digest(key, self.server.key)
         if (not trusted and origin != self.server.origin) or not api.startswith("/api/"):
-            self.send_error(403)
+            self.reject_with_body(403)
             return
         action = api[5:]
         if self.headers.get_content_type() != "application/json":
-            self.send_error(415)
+            self.reject_with_body(415)
             return
         closing = action == "close" and trusted
         try:
@@ -1113,10 +1159,17 @@ def serve(session, descriptor, hardware=None, *, port=0):
     sink = None
 
     def animate():
-        while not halt.wait(FRAME_S):
+        delay = FRAME_S
+        while not halt.wait(delay):
+            delay = FRAME_S
             with server.playback.lock:
                 try:
                     server.playback.tick(time.monotonic())
+                    sink = server.playback.hardware
+                    if sink and sink.ready and server.playback.cycle:
+                        # A full serial packet takes longer than one scheduler
+                        # tick. Wake when it clears, not a whole tick later.
+                        delay = min(2 * FRAME_S, max(FRAME_S, sink.next_frame - sink.clock()))
                 except Exception as exc:
                     if not server.playback.hardware:
                         raise
@@ -1379,7 +1432,9 @@ def panel_summary(state):
               "profile_error")
     summary = {key: state[key] for key in fields if key in state}
     if state.get("device_profile"):
+        summary["profile_measured"] = bool(state.get("profile_measured"))
         for key in ("device_profile", "device_armed", "device_centering", "device_ready",
+                    "profile_full_range", "firmware_timed",
                     "profile_max_offset", "travel_ceiling_mm"):
             summary[key] = state[key]
     summary["target"] = "serial_simulator" if state.get("port") == "SIM" else state["target"]
@@ -1500,7 +1555,14 @@ def panel_reply(summary, language):
     if summary.get("profile_error"):
         parts.append(text("配对未完成", "Pairing failed") + " " + code(summary["profile_error"]))
     if summary.get("device_profile"):
-        parts.append(text("受限输出", "Bounded output") + f" ±{summary['profile_max_offset']}")
+        if summary.get("profile_full_range"):
+            parts.append(text("测量工作范围", "Measured working range")
+                         if summary.get("profile_measured")
+                         else text("设备全范围", "Full device range"))
+            if summary.get("firmware_timed"):
+                parts.append(text("模拟器同步", "Preview timing"))
+        else:
+            parts.append(text("受限输出", "Bounded output") + f" ±{summary['profile_max_offset']}")
         if summary.get("device_armed"):
             parts.append(text("尚未回中，首次运动前将慢速回中",
                               "Not centered yet. First motion starts with slow centering"))
@@ -1538,6 +1600,7 @@ def panel_reply(summary, language):
 
 def cue(args):
     """Encode agent-selected constant values into the normal play/edit protocol."""
+    complete = all(getattr(args, name) is not None for name in MODULES)
     modules = {}
     if args.l0:
         modules["l0"] = dict(zip(("low", "high", "up_hz", "down_hz", "accel", "decel"),
@@ -1550,12 +1613,19 @@ def cue(args):
         fields = (dict(amp=values[0]) if name == "twist"
                   else dict(x=values[0], y=values[1]))
         fields.update(hz=abs(speed), dir=-1 if speed < 0 else 1)
-        if name != "move" and all(getattr(args, module) for module in MODULES):
-            fields["link"] = "independent"
         modules[name] = fields
+    for name in ("tilt", "twist"):
+        link = getattr(args, f"{name}_link", None)
+        if complete or link is not None:
+            modules.setdefault(name, {})["link"] = link or "independent"
+    for name in ("move", "tilt"):
+        angle = getattr(args, f"{name}_angle", None)
+        if angle is not None:
+            modules.setdefault(name, {})["angle_deg"] = angle
     if not modules:
         raise ValueError("Supply module settings for cue.")
-    if set(modules) == set(MODULES):
+    # A patch can touch all four modules without supplying four complete presets.
+    if complete:
         return "play", dict(ticket=args.payload, **modules)
     return "edit", dict(ticket=args.payload, edits=modules)
 
@@ -1578,6 +1648,10 @@ def main():
     parser.add_argument("--move", nargs=3, type=float, metavar=("X", "Y", "SIGNED_HZ"))
     parser.add_argument("--tilt", nargs=3, type=float, metavar=("X", "Y", "SIGNED_HZ"))
     parser.add_argument("--twist", nargs=2, type=float, metavar=("AMP", "SIGNED_HZ"))
+    parser.add_argument("--tilt-link", choices=("independent", "move_reverse"))
+    parser.add_argument("--twist-link", choices=("independent", "move_reverse", "tilt_reverse"))
+    parser.add_argument("--move-angle", type=float, metavar="DEG")
+    parser.add_argument("--tilt-angle", type=float, metavar="DEG")
     output.add_argument("--brief", action="store_true",
                         help="Only show live panel and playback details for launch, start or status.")
     output.add_argument("--reply", choices=("zh-CN", "en"),
@@ -1600,7 +1674,8 @@ def main():
     parser.add_argument("--mm-total", type=float)
     parser.add_argument("--centered", action="store_true")
     args = parser.parse_args()
-    if args.action != "cue" and any(getattr(args, k) for k in MODULES):
+    cue_options = (*MODULES, "tilt_link", "twist_link", "move_angle", "tilt_angle")
+    if args.action != "cue" and any(getattr(args, k) is not None for k in cue_options):
         parser.error("Module arguments require cue.")
     if args.control and args.action not in ("status", "cue", "stop", "play", "edit"):
         parser.error("--control requires status, cue, play, edit or stop.")
@@ -1634,7 +1709,15 @@ def main():
         print(json.dumps(serial_ports()), flush=True)
         return
     if args.session is None:
-        args.session = installed_session()
+        owner = shared_owner()
+        if owner:
+            if args.profile and args.profile != owner["profile"]:
+                parser.error("Use an explicit --session for a different profile.")
+            args.session = owner["session"]
+            if args.action == "launch" and selector is None:
+                args.profile = owner["profile"]
+        else:
+            args.session = installed_session()
     path = session_dir(args.session)
     descriptor = path / "preview.json"
     if args.action == "serve":
@@ -1678,10 +1761,20 @@ def main():
         result["browser_opened"] = open_panel(meta["url"] + "/")
     if args.control:
         keys = ("active", "target", "port", "device_profile", "device_armed", "device_ready",
+                "profile_full_range", "profile_measured", "profile_max_offset", "firmware_timed",
                 "device_centering", "device_connected", "device_error", "profile_error",
                 "mode", "l0_only", "phase", "cycling", "stream_id", "frames", "ticket",
                 "current_segment", "track_lengths")
-        print(json.dumps({k: result[k] for k in keys if result.get(k) is not None}), flush=True)
+        controls = {k: result[k] for k in keys if result.get(k) is not None}
+        if result.get("active") and args.action == "status":
+            controls["axes"] = dict(l0="vertical height, absolute endpoints, center 0.5",
+                                    move="horizontal radii X left/right, Y front/back",
+                                    tilt="inclination radii X left/right, Y front/back",
+                                    twist="rotation")
+        controls["measurement_active"] = bool(result.get("measurement", {}).get("active"))
+        # Centering also increments frames. Only the playback engine sets this timestamp.
+        controls["first_frame_at"] = result.get("first_frame_at")
+        print(json.dumps(controls), flush=True)
     elif args.reply:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")

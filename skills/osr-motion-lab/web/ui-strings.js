@@ -2,6 +2,7 @@ window.OSR_UI_STRINGS = {
   en: {
     "page.title": "OSR Motion Lab",
     "nav.help": "Help",
+    "nav.author": "Original author · LexZeon on GitHub",
     "nav.language": "Interface language",
     "state.connecting": "Connecting…",
     "stage.title": "SR6 simulator",
@@ -62,6 +63,7 @@ window.OSR_UI_STRINGS = {
   zh: {
     "page.title": "OSR Motion Lab",
     "nav.help": "使用帮助",
+    "nav.author": "来自 GitHub · 原作者 LexZeon",
     "nav.language": "界面语言",
     "state.connecting": "正在连接",
     "stage.title": "SR6 模拟器",

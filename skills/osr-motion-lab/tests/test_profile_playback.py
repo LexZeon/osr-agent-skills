@@ -1,6 +1,6 @@
 """Paired playback through a real UsbStandby and a memory-only serial link."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -99,6 +99,44 @@ class ProfilePlaybackTest(unittest.TestCase):
         self.assertTrue(state["device_ready"])
         self.assertFalse(state["device_centering"])
         self.assertEqual(len(self.link.writes), 3)  # D0 and the two center frames
+
+    def test_paired_measurement_survives_reconnection_and_sets_the_gain_origin(self):
+        self.player.hardware_settings = Path(os.environ["LOCALAPPDATA"]) / "hardware.json"
+        self.load.return_value = dict(usb=self.profile["usb"], identity=self.profile["identity"],
+                                      firmware=self.profile["firmware"], use_device_ranges=True,
+                                      firmware_timed=True)
+        self.pair()
+        self.measure("enter")
+        self.finish_center()
+        self.measure("limits", axis="L0", low=3000, high=6000)
+        self.measure("limits", axis="L2", low=3000, high=7000)
+        self.assertTrue(self.measure("exit")["profile_measured"])
+        self.player.change_connection({"action": "disconnect"})
+        self.link = FakeSerial()
+        self.check.return_value = ({"status": "verified"}, UsbStandby(
+            self.profile["usb"], self.link, self.profile["firmware"], self.ranges))
+        state = self.pair()
+        self.assertTrue(state["profile_measured"])
+        self.assertEqual(state["positions"]["L0"], 4500)
+        self.assertEqual(state["measurement"]["limits"]["L2"], (3000, 7000))
+        self.assertEqual(state["device_ranges"], self.ranges)
+        self.assertEqual(self.link.writes, [b"D0\n"])
+        self.center.update(L0=4500, L2=5000)
+        self.measure("enter")
+        self.finish_center()
+        self.measure("exit")
+        settings = {k: v[0]["settings"] for k, v in demo_tracks().items()}
+        settings["move"].update(x=.2, y=0, hz=0, angle_deg=0)
+        settings["l0"].update(low=0, high=1, up_hz=.25, down_hz=.25)
+        self.player.command("play", dict(ticket=self.player.ticket(), **settings))
+        for _ in range(120):
+            p = self.advance()["positions"]
+            if _ < 5:
+                continue
+            self.assertTrue(3000 <= p["L0"] <= 6000)
+            z = (p["L0"] - 3000) / 3000
+            gain = min(.5 + 1.5*z, 1) if z <= 1/3 else min(1 + 7.5*(z-1/3), 9.5 - 9*z)
+            self.assertAlmostEqual(p["L2"], 5000 + 400 * (3000 / 9999) * gain, delta=2)
 
     def test_pair_and_repeat_reuse_standby_without_motion(self):
         self.player.check_usb(self.profile["usb"], retain=True)
@@ -302,6 +340,8 @@ class ProfilePlaybackTest(unittest.TestCase):
         self.pair()
         idle = self.cli("status")
         self.assertTrue(idle["device_armed"])
+        self.assertFalse(idle["measurement_active"])
+        self.assertIsNone(idle["first_frame_at"])
         self.assertEqual(idle["device_profile"], "bench")
         self.assertNotIn("tcode", idle)
         self.assertNotIn("tracks", idle)
@@ -312,19 +352,32 @@ class ProfilePlaybackTest(unittest.TestCase):
                          "--twist", "0.25", "-0.4")
         self.assertTrue(first["device_centering"])
         self.assertTrue(first["cycling"])
+        self.assertIsNone(first["first_frame_at"])
         current = first["current_segment"]
         self.assertEqual(current["l0"]["down_hz"], 0.4)
         self.assertEqual(current["move"]["dir"], -1)
         self.assertEqual(current["move"]["hz"], 0.3)
         self.assertEqual(current["tilt"]["hz"], 0)
         self.assertEqual(current["tilt"]["link"], "independent")
+        self.assertEqual(current["twist"]["link"], "independent")
         self.assertEqual(current["twist"]["dir"], -1)
         self.finish_center()
-        self.advance()
+        centered = self.cli("status")
+        self.assertEqual(centered["frames"], 2)
+        self.assertIsNone(centered["first_frame_at"])
+        for _ in range(20):
+            played = self.advance()
+            if played["frames"] > centered["frames"]:
+                break
+            self.assertIsNone(played["first_frame_at"])
+        self.assertGreater(played["frames"], centered["frames"])
+        self.assertIsNotNone(played["first_frame_at"])
+        self.assertEqual(self.cli("status")["first_frame_at"], played["first_frame_at"])
         patch_args = ("--move", "0.35", "0.2", "0.6")
         with self.assertRaisesRegex(ValueError, "ticket"):
             self.cli("cue", idle["ticket"], *patch_args)
         edited = self.cli("cue", first["ticket"], *patch_args)
+        self.assertIsNone(edited["first_frame_at"])
         self.assertEqual(edited["stream_id"], first["stream_id"])
         self.assertFalse(edited["device_centering"])
         self.assertNotEqual(edited["ticket"], first["ticket"])
@@ -333,6 +386,71 @@ class ProfilePlaybackTest(unittest.TestCase):
         for module in ("l0", "tilt", "twist"):
             self.assertEqual(edited["current_segment"][module], current[module])
         self.assertEqual(self.cli("stop")["phase"], "stopped")
+        self.measure("enter")
+        self.assertTrue(self.cli("status")["measurement_active"])
+        self.measure("exit")
+        self.assertFalse(self.cli("status")["measurement_active"])
+
+    def test_cue_link_and_angle_edits_retain_unmentioned_fields(self):
+        self.pair()
+        first = self.cli("cue", self.cli("status")["ticket"],
+                         "--l0", ".3", ".7", ".5", ".4", ".25", ".32",
+                         "--move", ".6", ".2", "0", "--move-angle", "90",
+                         "--tilt", ".4", ".1", "-.3", "--tilt-angle", "0",
+                         "--twist", ".5", ".25", "--tilt-link", "move_reverse",
+                         "--twist-link", "tilt_reverse")
+        initial = first["current_segment"]
+        self.assertEqual(initial["move"]["angle_deg"], 90)
+        self.assertEqual(initial["tilt"]["angle_deg"], 0)
+        self.assertEqual(initial["tilt"]["link"], "move_reverse")
+        self.assertEqual(initial["twist"]["link"], "tilt_reverse")
+        self.finish_center()
+        self.advance()
+        update = self.cli("cue", first["ticket"], "--tilt", ".4", ".2", ".5",
+                          "--twist", ".6", "-.1")
+        cfg = update["current_segment"]
+        self.assertEqual(cfg["tilt"]["link"], "move_reverse")
+        self.assertEqual(cfg["tilt"]["angle_deg"], 0)
+        self.assertEqual(cfg["twist"]["link"], "tilt_reverse")
+        for option, value, module, field in (
+                ("--twist-link", "move_reverse", "twist", "link"),
+                ("--tilt-link", "independent", "tilt", "link"),
+                ("--twist-link", "independent", "twist", "link"),
+                ("--move-angle", 0, "move", "angle_deg"),
+                ("--tilt-angle", 360, "tilt", "angle_deg")):
+            with self.subTest(option=option, value=value):
+                update = self.cli("cue", update["ticket"], option, str(value))
+                self.assertEqual(update["stream_id"], first["stream_id"])
+                self.assertFalse(update["device_centering"])
+                cfg[module][field] = value
+                self.assertEqual(update["current_segment"], cfg)
+        # All four modules are touched, but three are field-only edits.
+        update = self.cli("cue", update["ticket"],
+                          "--l0", ".2", ".7", ".5", ".4", ".25", ".32",
+                          "--move-angle", "180", "--tilt-angle", "45", "--twist-link", "tilt_reverse")
+        self.assertEqual(update["stream_id"], first["stream_id"])
+        self.assertEqual(update["current_segment"]["move"]["x"], .6)
+        self.assertEqual(update["current_segment"]["tilt"]["hz"], .5)
+        self.assertEqual(update["current_segment"]["twist"]["link"], "tilt_reverse")
+
+    def test_cue_invalid_angle_link_or_action_does_not_start_or_edit_motion(self):
+        self.pair()
+        ticket = self.cli("status")["ticket"]
+        for args in (("status", "--move-angle", "0"),
+                     ("cue", ticket, "--tilt-link", "tilt_reverse"),
+                     ("cue", ticket, "--twist-link", "unknown")):
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                self.cli(*args)
+        for args in (("--move-angle", "0"), ("--twist-link", "move_reverse")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.cli("cue", ticket, *args)
+        self.assertEqual(self.link.writes, [b"D0\n"])
+        started = self.play()
+        for option, angle in (("--move-angle", "-1"), ("--tilt-angle", "361")):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                self.cli("cue", started["ticket"], option, angle)
+        self.assertEqual(self.cli("status")["current_segment"], started["current_segment"])
+        self.assertEqual(self.link.writes, [b"D0\n"])
 
     def test_partial_or_empty_first_cue_never_moves_device(self):
         self.pair()

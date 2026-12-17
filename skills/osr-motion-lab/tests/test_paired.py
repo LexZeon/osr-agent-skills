@@ -33,6 +33,29 @@ class ProfileTests(unittest.TestCase):
             self.save(item)
             self.assertEqual(load_profile("Test_2-a"), item)
 
+    def test_full_range_must_be_explicit_and_exclusive(self):
+        full = dict(example(), use_device_ranges=True)
+        del full["max_offset"]
+        for step in (1, 21, 80):
+            data = dict(full, max_step=step)
+            self.save(data)
+            self.assertEqual(load_profile("Test_2-a"), data)
+        for key in full:
+            self.save({k: v for k, v in full.items() if k != key})
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                load_profile("Test_2-a")
+        for key, values in {
+            "use_device_ranges": [None, False, 0, 1, "true", [], {}],
+            "max_offset": [None, 1, 1000],
+            "max_step": [True, False, 0, -1, 81, 1.0, "40"],
+            "travel_ceiling_mm": [0, None, float("inf")],
+            "unexpected": [True],
+        }.items():
+            for value in values:
+                self.save(dict(full, **{key: value}))
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    load_profile("Test_2-a")
+
     def test_missing_is_not_created_and_fallback_matches_session_root(self):
         with self.assertRaisesRegex(ValueError, "not found"):
             load_profile("Test_2-a")

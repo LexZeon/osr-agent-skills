@@ -7,6 +7,8 @@ Motion Lab is an agent skill for embodied AI research. It lets an agent use the 
 
 > **Adults only. This project is intended for adults. Minors are prohibited.**
 
+> **Original author · [LexZeon on GitHub](https://github.com/LexZeon/osr-agent-skills)** · You may modify this project and use it commercially. Credit the author at each place of use and in every promotion, including when you or your AI agent borrow only an idea. [Attribution terms](#attribution)
+
 ## ⚠️ Disclaimer & Intended Use
 
 **This project is strictly intended for educational, experimental, and recreational "hardware dancing" purposes only.**
@@ -42,6 +44,15 @@ Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch w
 
 Use the language selector at the top of the simulator to switch between English and 中文. The preview and its help page remember your choice. You can keep chatting with the agent in either language.
 
+### Choose how the agent responds
+
+For a motion request, the agent replies in your language first, then plans the motion. An existing loop keeps playing while the agent prepares a change. Choose a mode in the panel to influence both the reply and the next motion decision.
+
+- **Follow intent** uses your request to adjust the motion. Questions and ordinary chat leave the current loop running.
+- **Free choice** keeps the agent's existing personality. It can follow all or part of your request, choose a different motion, or keep the current loop.
+
+**Stop**, **L0 only**, **All axes** and manual measurement take priority in both modes. Use the panel's **Stop** button to stop without waiting for a chat reply.
+
 <a id="openbot"></a>
 ### OpenBot
 
@@ -69,8 +80,8 @@ For an installed skill, run `python src/lab.py launch --reply en` from its direc
 
 Read the full output of `python start.py status` before each control request. Add `--no-open` to the launch command to skip the browser. Use `python start.py stop` to hold the current pose or `python start.py close` to end the session.
 
-- **One owner**, including an OpenBot installation without stable chat IDs, can omit `--session` on every call. All such calls share one panel keyed to the skill directory, even after the calling process restarts.
-- **Multiple chats** need a separate, stable `--session ID` before the action in every command. Keep the same ID throughout each conversation. OpenCode handles this automatically.
+- **Default sessions.** Omit `--session` to reuse the panel for this skill installation. OpenCode normally assigns a separate session to each chat. To keep CLI sessions separate, put `--session ID` before the action on every call and reuse the same ID within a conversation.
+- **One person using several local agents.** You can [share one paired panel](#shared-panel) across installations.
 
 **Upgrading?** Stop playback, disconnect the device and close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill.
 
@@ -94,13 +105,20 @@ Read the full output of `python start.py status` before each control request. Ad
 <a id="paired"></a>
 ### Optional paired hardware for chat
 
-To let **one local assistant** reconnect a known controller, install the serial library above and save a private UTF-8 JSON object as `%LOCALAPPDATA%\osr-motion-lab\profiles\NAME.json` (or `~/.cache/osr-motion-lab/profiles/NAME.json` without `LOCALAPPDATA`). Replace `NAME` with a local name. Keep the file outside the repository. Use exactly these [six fields](skills/osr-motion-lab/src/paired.py).
+To let **one local assistant** reconnect a known controller, install the serial library above and save a private UTF-8 JSON object as `%LOCALAPPDATA%\osr-motion-lab\profiles\NAME.json` (or `~/.cache/osr-motion-lab/profiles/NAME.json` without `LOCALAPPDATA`). Replace `NAME` with a local name. Keep the file outside the repository.
+
+**Software speed limits.** Use these [six fields](skills/osr-motion-lab/src/paired.py) for a bounded or full working range. Motion Lab interpolates serial commands to enforce the limits, so moves may take longer than in the preview.
 
 | Fields | What to enter |
 | --- | --- |
 | `usb`, `identity`, `firmware` | USB `VID:PID` with four hex digits per ID, the exact D0 response line without its newline, and the D1 string `TCode v0.3` or `TCode v0.4`. |
 | `travel_ceiling_mm` | A verified positive upper bound on L0 travel over the **full D2 range**. Motion Lab uses it to limit the command rate. It does not measure travel or replace the measured value for manual calibration. |
-| `max_offset`, `max_step` | Integer limits in controller units for each axis. Offset from center is 1–1000 and change per playback frame is 1–20. Use verified device limits. If unknown, stay in the simulator. |
+| `max_offset` or `use_device_ranges` | Choose one. For a bounded range, `max_offset` limits travel on either side of each axis center to 1–1000 controller units (integer). Only after the owner confirms the controller's full working ranges, replace `max_offset` with `"use_device_ranges": true` to use the ranges reported by D2. |
+| `max_step` | Maximum change per axis per playback frame, in controller units. Valid integers are **1–20** for a bounded range or **1–80** for full range. Use verified limits. If unknown, stay in the simulator. |
+
+**Optional firmware speed control.** Use this only if you have verified the full working ranges and confirmed that the controller limits its own speed. Include only `usb`, `identity`, `firmware`, `"use_device_ranges": true` and `"firmware_timed": true`. Omit `max_offset`, `travel_ceiling_mm` and `max_step`.
+
+Automatic playback sends the preview's six-axis targets on the same clock, with the same 0–3 Hz settings, L0 coupling and endpoint easing. Motion Lab applies no software cap to the change between automatic frames. Actual movement depends on the firmware. The preview shows commanded positions without measuring physical position.
 
 ```shell
 python start.py launch --profile NAME --reply en
@@ -108,13 +126,35 @@ python start.py launch --profile NAME --reply en
 
 For OpenBot, add `--profile NAME` to the [assistant's launch command](#openbot). For OpenCode, set `OSR_LAB_PROFILE=NAME` in its environment before opening it. The link and bare command then use that profile. Choose only one of `--profile`, `--attach-usb` and `--check-usb`.
 
-**Wait for the connected status.** Motion Lab checks for a single matching controller, identity, firmware and all six axis ranges. A pairing error blocks playback. Repeating the link reuses the connection and panel, whether idle or playing. The first motion request starts slow centering before playback. **Entering measurement mode can also start centering** if needed. After centering, the live slider moves the selected axis within the profile limits. It leaves calibration unchanged.
+**Wait for the connected status.** Motion Lab checks for a single matching controller, identity, firmware and all six axis ranges. A pairing error blocks playback. Repeating the link reuses the connection and panel, whether idle or playing. The first motion request starts slow centering before playback. **Entering measurement mode can also start centering** if needed. After centering, the live slider moves the selected axis within the profile limits. The slider alone leaves calibration unchanged.
+
+With `use_device_ranges`, the panel saves each axis’s measured limits for the paired device. D2 supplies the outer bounds and initial ranges.
+
+**How L0 affects translation and tilt.** The simulator and hardware use the current height within the measured L0 range to interpolate the [gains](skills/osr-motion-lab/SKILL.md) at 0, 1/3, 2/3 and 1. After applying the gain and clipping the result, Motion Lab maps it around each axis’s measured midpoint. For L1, L2, R1 and R2, the effective width is `that axis’s measured width × (L0 upper limit − L0 lower limit) / 9999`. R0 keeps its own range.
+
+Shifting both L0 limits equally preserves the scale and auxiliary midpoints. The agent’s `low` and `high` set the motion endpoints without changing calibration. Fixed `max_offset` profiles skip the extra scaling.
 
 The measurement slider shows the port, axis, target and last sent command. Turn off **Send while dragging** to stage a target, then choose **Send position**. A stationary target needs no duplicate writes. In read-only standby the slider still controls the simulator.
 
-Run `python start.py status --brief` twice in the same session. Look for `target=hardware`, `physical_device_connected=true` and increasing `frames` during movement. These count commands. Check the actual movement separately. Use the panel's **Stop** to hold without waiting for chat processing, then **Disconnect** to release USB before switching agents. Remove the profile option or environment variable to disable pairing on future launches.
+Run `python start.py status --brief` twice in the same session. Look for `target=hardware`, `physical_device_connected=true` and increasing `frames` during movement. Frames include centering commands. In `python start.py status --control`, `first_frame_at` stays `null` until the first playback frame. Check physical movement separately. Use **Stop** and **Disconnect** before transferring the USB port to a separate session.
 
 We tested a fresh OpenBot topic with a USB TCode v0.3 controller. We verified six-axis serial output, an in-place change to L0, continuous playback through a status request and repeated launch, stopping, manual measurement on all six axes and centering. The controller provided no measured position feedback.
+
+<a id="shared-panel"></a>
+### Optional shared panel for one person
+
+If you switch between local agents on the same computer and user account, you can keep one panel, one USB connection and the current loop. **Let only one agent send commands at a time.** A change or stop from any participating chat affects the same device.
+
+1. [Pair your controller](#paired) with `python start.py launch --profile NAME`, omitting `--session`. From the same installation run `python start.py status`. Copy the `session` value from the full JSON. It starts with `panel-` followed by 24 lowercase hexadecimal characters. For an installed skill, use `python src/lab.py` in place of `python start.py` for both commands.
+2. Save a private UTF-8 file at `%LOCALAPPDATA%\osr-motion-lab\owner.json`, or `~/.cache/osr-motion-lab/owner.json` when `LOCALAPPDATA` is unset. Place it beside the `profiles` directory. Include exactly these two fields, replacing `NAME` with the profile name without `.json` and the example session with the value you copied.
+
+   ```json
+   {"profile":"NAME","session":"panel-0123456789abcdef01234567"}
+   ```
+
+3. Use the ordinary repository link with your assigned OpenBot assistant or the OpenCode plugin. Reopen OpenCode after changing the file. Leave `OSR_LAB_PROFILE` unset or set it to the same profile. The CLI and OpenBot commands that omit `--session` now use the shared panel. A plain `launch` selects the paired profile automatically. The link alone starts no motion.
+
+To use an isolated simulator, run `python start.py --session separate-demo launch` and keep that ID for subsequent calls. To return to the default session behavior, remove the local `owner.json` and reopen OpenCode. Also remove explicit `--profile` options or `OSR_LAB_PROFILE` if you want to disable automatic pairing. Without `owner.json` the usual installation and chat defaults apply.
 
 <a id="usb-standby"></a>
 ### Optional read-only USB connection
@@ -146,7 +186,7 @@ In [`--brief` JSON](skills/osr-motion-lab/SKILL.md#usb-access), `usb_check.statu
 | `/osr-think on` · `/osr-think off` | Enable thinking or return to fast mode for the next reply and motion plan. |
 | `/osr-think` | Show the thinking preference for the current chat. |
 
-Thinking is off by default. The **Thinking** switch in the preview is synchronized with the OpenCode command and saved separately for each chat. It works in simulator and hardware modes. Switching it leaves the current motion running. Thinking requires a compatible local model and can increase response and planning time. Models that always reason may still use a minimal thinking level in fast mode.
+Thinking is off by default. The **Thinking** switch in the preview is synchronized with the OpenCode command and saved per panel session. Chats using a shared panel also share this setting. It works in simulator and hardware modes. Switching it leaves the current motion running. Thinking requires a compatible local model and can increase response and planning time. Models that always reason may still use a minimal thinking level in fast mode.
 
 The demonstrations show the six-axis simulator. Stroke, translation, tilt and twist can each loop at their own pace. Both chat modes respect an explicit stop and the selected axes.
 
@@ -162,4 +202,14 @@ The example sends chat to `http://127.0.0.1:11434/v1`. The background planner us
 ### 🔍 Explore the project
 
 - [Motion Lab](skills/osr-motion-lab/SKILL.md) documents the four modules, speed curves and how vertical position scales the other axes. These gains govern software output. Mechanical collision clearance depends on the device.
-- [MIT license](LICENSE) covers the original skill code. The bundled [SR6 emulator and its dependencies](skills/osr-motion-lab/web/vendor/ORIGIN.md) retain their upstream licenses and credits.
+- The bundled [SR6 emulator and its dependencies](skills/osr-motion-lab/web/vendor/ORIGIN.md) retain their upstream licenses and credits.
+
+## Attribution
+
+Starting with v0.12.5, the original materials use the [LexZeon License 1.0](LICENSE) by [LexZeon on GitHub](https://github.com/LexZeon/LexZeon-License). Earlier MIT releases keep their terms. Credit **LexZeon** where each product, service, or integration uses the work, in its documentation, and in every promotional item, including individual posts, listings, videos, talks, and demos. For a tool without a user interface, put the credit in its source or operating instructions.
+
+For direct use, write **OSR Agent Skills on GitHub by [LexZeon](https://github.com/LexZeon/osr-agent-skills)**. If you or your AI agent use the code or ideas, name what you used. Even a rewrite that borrows only an idea requires credit under the attribution agreement.
+
+> Based on ideas from [OSR Agent Skills on GitHub](https://github.com/LexZeon/osr-agent-skills) by original author **LexZeon**.
+
+If you used or adapted code, add **Original code by LexZeon**.

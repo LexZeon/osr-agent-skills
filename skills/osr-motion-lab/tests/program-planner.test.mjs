@@ -281,6 +281,41 @@ test("finite stages use their own residence times and hold settings through the 
   assert.deepEqual([held.tilt.link, held.twist.link], ["independent", "independent"]);
 });
 
+test("a global target ratio scales only frequencies, across presets, curves and rests", async () => {
+  const before = tracks();
+  before.l0.push(slot("l0", {up_hz: 0, down_hz: 2}));
+  before.move[0].settings.x = {to: .3, per_s: .15};
+  before.tilt[0].settings.hz = {points: [{t_s: 0, hz: 2}, {t_s: 3, hz: 0}]};
+  const original = structuredClone(before);
+  for (const userText of ["整体速度放慢到现在的四分之一，其他都不变。", "全局速度改为25%，其余保持不变",
+    "Slow the overall speed to a quarter of its current value, keep everything else unchanged.",
+    "Set all rates to 1/4"]) {
+    const f = fixture({operation: "edit", current: {tracks: before}, userText});
+    await f.run();
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.records, [{action: "edit", edits: {
+      l0: [{up_hz: .125, down_hz: .25}, {up_hz: 0, down_hz: .5}],
+      move: [{hz: .25}], tilt: [{hz: {points: [{t_s: 0, hz: .5}, {t_s: 3, hz: 0}]}}],
+      twist: [{hz: .375}],
+    }}]);
+    assert.deepEqual(before, original);
+  }
+});
+
+test("global ratios obey the chosen instruction and axis scope, leaving ambiguous edits to the model", async () => {
+  const current = {tracks: tracks(), l0_only: true};
+  const f = fixture({operation: "edit", choice: "independent", current,
+    userText: "整体速度改为25%", instruction: "整体速度改为原来的一半。"});
+  await f.run();
+  assert.deepEqual(f.records, [{action: "edit", edits: {l0: [{up_hz: .25, down_hz: .5}]}}]);
+  for (const userText of ["Reduce overall speed by 25%", "整体速度放慢到四分之一，平移半径加大。",
+    "不要把整体速度降到25%", "把第一档的整体速度放慢到四分之一", "整体速度改为1/0"]) {
+    const g = fixture({operation: "edit", current, userText, result: [{action: "edit", changes: []}]});
+    await g.run();
+    assert.equal(g.requests.length, 1);
+  }
+});
+
 test("partial edits preserve unmentioned fields across presets and the relative shape of resting legs", async () => {
   const old = tracks();
   old.l0.push(slot("l0", { low: 0.3, high: 0.5, up_hz: 0, down_hz: 0 }));
