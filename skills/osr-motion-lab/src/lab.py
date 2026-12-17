@@ -1,4 +1,4 @@
-"""Local preview host for a single OpenCode conversation."""
+"""Open OSR Motion Lab and control a six-axis simulator or USB device."""
 
 import argparse
 from collections import deque
@@ -1129,8 +1129,12 @@ def main():
     print(json.dumps(result), flush=True)
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
     except (OSError, ValueError, URLError) as error:
         sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    cli()
