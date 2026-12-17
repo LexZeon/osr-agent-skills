@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
-from lab import HOST_VERSION, Playback, PreviewHandler, ThreadingHTTPServer
+from lab import HOST_VERSION, Playback, PreviewHandler, PreviewServer
 
 
 class ThinkingTest(unittest.TestCase):
@@ -106,7 +106,7 @@ class ThinkingTest(unittest.TestCase):
         self.assertFalse(self.player.state()["thinking"])
 
     def test_http_state_and_origin_guard(self):
-        with ThreadingHTTPServer(("127.0.0.1", 0), PreviewHandler) as server:
+        with PreviewServer(("127.0.0.1", 0), PreviewHandler) as server:
             server.authority = f"127.0.0.1:{server.server_port}"
             server.origin = f"http://{server.authority}"
             server.key = "trusted-key-for-test"

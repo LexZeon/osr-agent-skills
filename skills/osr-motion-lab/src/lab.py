@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+from socketserver import TCPServer
 import subprocess
 import sys
 import threading
@@ -848,6 +849,14 @@ def launch_lock(path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+class PreviewServer(ThreadingHTTPServer):
+    """Bind to the numeric loopback address without a reverse DNS lookup."""
+
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class PreviewHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 15
@@ -985,7 +994,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
 def serve(session, descriptor, hardware=None):
     handoff = json.loads(os.environ.pop("OSR_LAB_IDLE_HANDOFF", "null"))
     port = handoff["port"] if handoff else 0
-    server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
+    server = PreviewServer(("127.0.0.1", port), PreviewHandler)
     server.daemon_threads = True
     server.authority = "127.0.0.1:" + str(server.server_port)
     server.origin = "http://" + server.authority

@@ -50,7 +50,11 @@ In the assistant's **Skills** settings, open the marketplace, paste the reposito
 If the model skips the skill or gives an old status, add this rule to **that assistant's instructions**.
 
 ```text
-When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --reply en once per message from this assistant's workspace. Forward the new Markdown line unchanged or report the error. Preserve playback. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+Motion Lab is installed. When authorized, treat https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) as Open or Refresh. Every repetition means the same thing, even during playback. Run exactly one command from this assistant's workspace on each such turn:
+
+python .agents/skills/osr-motion-lab/src/lab.py launch --reply en
+
+Return the new Markdown line with its clickable panel URL unchanged or report the error. Skip browsing, cloning, installation and file edits. Preserve playback. For other OSR requests, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
 
 ### From a terminal

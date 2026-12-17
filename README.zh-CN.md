@@ -49,7 +49,11 @@ https://github.com/LexZeon/osr-agent-skills
 如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。
 
 ```text
-When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --reply zh-CN once per message from this assistant's workspace. Forward the new Markdown line unchanged or report the error. Preserve playback. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+Motion Lab is installed. When authorized, treat https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) as Open or Refresh. Every repetition means the same thing, even during playback. Run exactly one command from this assistant's workspace on each such turn:
+
+python .agents/skills/osr-motion-lab/src/lab.py launch --reply zh-CN
+
+Return the new Markdown line with its clickable panel URL unchanged or report the error. Skip browsing, cloning, installation and file edits. Preserve playback. For other OSR requests, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
 
 ### 在终端里使用

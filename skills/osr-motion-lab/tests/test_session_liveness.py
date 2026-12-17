@@ -82,16 +82,39 @@ class SessionLivenessTests(unittest.TestCase):
                 lab.start(self.session, self.path)
         self.launch.assert_not_called()
 
+    def test_preview_start_does_not_depend_on_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("Unexpected DNS lookup")):
+            with lab.PreviewServer(("127.0.0.1", 0), lab.PreviewHandler) as server:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertGreater(server.server_port, 0)
+
     def test_closed_port_and_reassigned_port_are_stale(self):
+        with patch("lab.request", side_effect=URLError(ConnectionRefusedError())):
+            self.assertIsNone(lab.running(self.descriptor, self.session))
+        with patch("lab.request", return_value={"session": "other"}):
+            self.assertIsNone(lab.running(self.descriptor, self.session))
+
+    def test_loopback_connection_refusal_or_timeout(self):
         # Keep the loopback port reserved but not listening. On Windows a
         # refused connection can take slightly longer than two seconds.
         with socket.socket() as reserved:
             reserved.bind(("127.0.0.1", 0))
             self.meta["url"] = f"http://127.0.0.1:{reserved.getsockname()[1]}"
             self.descriptor.write_text(json.dumps(self.meta), encoding="utf-8")
-            self.assertIsNone(lab.running(self.descriptor, self.session))
-        with patch("lab.request", return_value={"session": "other"}):
-            self.assertIsNone(lab.running(self.descriptor, self.session))
+            if sys.platform == "darwin":
+                # macOS can silently drop connects to a bound, unlistened
+                # socket. Preserve a potentially live panel on that timeout.
+                try:
+                    state = lab.running(self.descriptor, self.session)
+                except ValueError as error:
+                    cause = error.__cause__
+                    self.assertIsInstance(getattr(cause, "reason", cause), TimeoutError)
+                    self.assertEqual(lab.read_descriptor(self.descriptor), self.meta)
+                    self.launch.assert_not_called()
+                    return
+                self.assertIsNone(state)
+            else:
+                self.assertIsNone(lab.running(self.descriptor, self.session))
 
     def test_missing_and_corrupt_descriptors_allow_recovery(self):
         with patch("lab.request", side_effect=AssertionError("No valid URL")):
