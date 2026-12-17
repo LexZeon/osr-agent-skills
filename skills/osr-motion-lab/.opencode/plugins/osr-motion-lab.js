@@ -10,8 +10,8 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
-const hostVersion = 11;
-const panelVersion = state => state.host_version >= hostVersion ? "v0.12.0" : "旧版预览";
+const hostVersion = 12;
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.1" : "旧版预览";
 const targetLabel = state => state.target !== "hardware" ? "模拟器 · 未连接真机"
   : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
     ? " 已连接 · 待校准" : state.measurement?.active ? " 手动测量中" : " 已就绪");
@@ -619,6 +619,7 @@ export default {
         state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open", ...options.launch]);
       }
       if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab 更新。");
+      if (state.panel_ready === false) throw new Error("面板资源检查失败，请使用完整的技能目录。" + state.panel_error);
       const needsLink = state.browser_opened === false;
       if (!chats.has(id) || !current.active) {
         cancel(chat);

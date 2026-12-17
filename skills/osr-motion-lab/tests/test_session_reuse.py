@@ -25,12 +25,15 @@ class SessionReuseTests(unittest.TestCase):
                         PYTHONIOENCODING="utf-8")
         self.addCleanup(self.close)
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, stdin=None, rejected=False):
         result = subprocess.run(
             [sys.executable, "-B", str(SRC / "lab.py"), *args],
             capture_output=True, text=True, timeout=25, env=self.env,
-            encoding="utf-8",
+            encoding="utf-8", input=stdin,
         )
+        if rejected:
+            self.assertNotEqual(result.returncode, 0)
+            return result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -81,3 +84,41 @@ class SessionReuseTests(unittest.TestCase):
         self.assertTrue(repeat["measurement"]["active"])
         self.assertEqual(repeat["tcode"], "")
         self.assertEqual(repeat["frames"], 0)
+
+    def test_agent_plays_edits_then_stops_without_constructing_a_stream(self):
+        initial = self.run_cli("--no-open")
+        self.assertTrue(initial["panel_ready"])
+        self.assertEqual(initial["target"], "simulator")
+        sample = demo_segments()[0]
+        payload = {key: sample[key] for key in ("l0", "move", "tilt", "twist")}
+        payload["ticket"] = initial["ticket"]
+        payload["move"] = [dict(duration_s=.2, settings=sample["move"])] * 2
+        running = self.run_cli("play", "-", stdin=json.dumps(payload))
+        self.assertTrue(running["cycling"] and running["sealed"])
+        self.assertEqual(running["track_lengths"]["move"], 2)
+        self.assertNotEqual(running["ticket"], initial["ticket"])
+        self.assertIn("Stale", self.run_cli("play", json.dumps(payload), rejected=True))
+        edit = dict(ticket=running["ticket"], edits={"move": {"x": .2}})
+        edited = self.run_cli("edit", "-", stdin=json.dumps(edit))
+        self.assertEqual(running["stream_id"], edited["stream_id"])
+        self.assertTrue(all(p["settings"]["x"] == .2 for p in edited["tracks"]["move"]))
+        self.assertGreater(edited["frames"], running["frames"])
+        payload["ticket"] = edited["ticket"]
+        self.run_cli("stop")
+        self.assertIn("Stale", self.run_cli("play", json.dumps(payload), rejected=True))
+        self.assertFalse(self.run_cli("status")["cycling"])
+
+    def test_unsubmitted_decisions_cannot_cross_modes_or_targets(self):
+        state = self.run_cli("start", "--no-open")
+        data = demo_segments()[0].copy()
+        del data["duration_s"]
+        data["ticket"] = state["ticket"]
+        self.run_cli("config", json.dumps({"mode": "free"}))
+        self.assertIn("Stale", self.run_cli("play", json.dumps(data), rejected=True))
+        latest = self.run_cli("status")
+        data["ticket"] = latest["ticket"]
+        self.run_cli("connect", "--port", "SIM")
+        self.run_cli("play", json.dumps(data), rejected=True)
+        self.assertEqual(self.run_cli("status")["tcode"], "")
+        self.run_cli("disconnect")
+        self.assertIn("Stale", self.run_cli("play", json.dumps(data), rejected=True))

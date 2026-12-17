@@ -13,11 +13,13 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 请**切勿**将此 Agent 技能用于“让设备跳舞”以外的任何用途。对于因您部署或使用此本地技能而引发的任何非预期场景、创意“滥用”或任何物理及数字层面的后果，作者概不负责。使用风险自负！
 
-**复制下面这句话发给本地 Agent。** 它需要有权限在你的电脑上下载文件、运行 Python 3、启动本地服务和打开浏览器。
+**复制下面这句话发给本地 Agent。** 它需要有权限在你的电脑上下载文件、运行 Python、启动本地服务和打开浏览器。
 
 ```text
-把 https://github.com/LexZeon/osr-agent-skills 下载到本地，读取 skills/osr-motion-lab/SKILL.md，只打开模拟器，验证可以访问后发我可点击的链接。
+使用 https://github.com/LexZeon/osr-agent-skills
 ```
+
+**给 Agent 的说明** · 首次启动请读 [AGENTS.md](AGENTS.md)，后续对话按 [Motion Lab 技能说明](skills/osr-motion-lab/SKILL.md) 操作。用户说「使用这个项目」时，只打开模拟器并返回链接。连接真机和启动动作需另行指示。
 
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
 <p align="center">已在 OpenCode 里打开项目？直接输入 <code>/osr-motion-lab</code>。</p>
@@ -26,13 +28,13 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 <a id="quick-start-zh"></a>
 ## 🚀 先试模拟器
 
-装好 Python，[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压，然后让 Agent 打开能看到这份 README 的文件夹。
+推荐 Python 3.11 或更高版本。模拟器无需安装额外依赖。在新电脑上，你或 Agent 只需运行一次 `git clone https://github.com/LexZeon/osr-agent-skills.git`，也可以[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压。打开能看到这份 README 的文件夹，后续消息一直使用这份本地文件。
 
-**升级到 v0.12.0 前**，请先在旧控制器中停止播放、断开设备并释放串口，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。重新打开 Motion Lab 后，应能看到「OSR 设备」面板。
+**升级到 v0.12.1 前**，请先在旧控制器中停止播放、断开设备并释放串口，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。重新打开 Motion Lab 后，应能看到「OSR 设备」面板。
 
 | 你在哪里聊天 | 第一步 |
 | --- | --- |
-| **Codex**，或其他能读文件、运行本地命令的 Agent | 发一句 **「读取 `skills/osr-motion-lab/SKILL.md`，打开我的模拟器，接下来由你控制。」** Agent 用自己的模型选动作，通过 Python 控制预览。 |
+| **Codex**，或其他能读文件、运行本地命令的 Agent | 说一句 **「打开 Motion Lab」**。Agent 可以用自己的模型选动作，通过 Python 控制预览。 |
 | **OpenCode** | 选好[本地模型](#local-model-zh)，输入 `/osr-motion-lab` 即可。想看内置动作，点面板上的「播放示例」。 |
 
 接着说 **「像细雨一样轻」**，再试试 **「上下幅度再大一点」**，看它会改哪几个动作。动作默认循环，只有一档也会重复。聊天或提问时，当前动作会继续，直到下一组接管或你叫停。想让动作自动结束，可以指定总时长、重复次数或结束条件。
@@ -41,14 +43,15 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 ### 在终端或 OpenBot 里使用
 
-在仓库目录里运行下面的命令。每轮对话先用 `status` 查看状态。首次 `start` 默认打开面板，重复运行会返回 `"reused": true`，沿用原面板，不会多开标签页。
+在仓库根目录运行下面这条命令。macOS 或 Linux 用 `python3 start.py`，Windows 找不到 `python` 时用 `py -3 start.py`。
 
 ```shell
-python skills/osr-motion-lab/src/lab.py status
-python skills/osr-motion-lab/src/lab.py start
+python start.py
 ```
 
-如果没看到面板，打开返回的 `url`，或用 `start --open` 重新打开。只启动服务时用 `start --no-open`，结束会话时用 `close`。
+首次启动会打开面板。查看返回的 `active`、`target` 和 `url`。`panel_ready` 为真表示已通过 HTTP 成功读取面板页面和所需资源。如果没看到标签页，打开返回的 `url`，或用 `python start.py --open` 重新打开。重复运行原命令会返回 `"reused": true`，沿用原面板，不会多开标签页。
+
+每轮对话先用 `python start.py status` 查看状态。只启动服务时用 `python start.py --no-open`，停止播放并保持当前姿态用 `python start.py stop`，结束会话用 `python start.py close`。
 
 - **单人独占**，例如 OpenBot 无法提供固定聊天 ID 时，每次调用都省略 `--session`。会话 ID 由技能安装目录决定。调用程序重启后，仍会找到同一个面板。
 - **多个聊天分别控制**时，每条命令都在操作名前加 `--session ID`。每个聊天分配一个固定 ID，后续消息一直沿用。OpenCode 会自动处理。

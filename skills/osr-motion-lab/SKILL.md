@@ -9,16 +9,18 @@ The module descriptions define capabilities and constraints. Base the motion dec
 
 ## Direct Python interface
 
-From this skill directory run `python src/lab.py [--session ID] ACTION [OPTIONS]`. Pass each JSON payload as one argument using a JSON serializer. The simulator uses Python's standard library. For USB access, install pyserial from this directory with `python -m pip install -r requirements.txt`.
+Run `python start.py` from the repository root to open Motion Lab. From a standalone skill directory use `python src/lab.py`. Both accept `[--session ID] [ACTION] [OPTIONS]` and default to `start`. Use `python3` on macOS or Linux, or `py -3` if Windows cannot find `python`. Python 3.11+ is recommended. The simulator needs only the standard library. For requested USB access, install pyserial if needed from the skill directory with `python -m pip install -r requirements.txt`.
 
-- For a single owner without a stable chat ID, including OpenBot, omit `--session` consistently. The skill directory determines the default ID. All callers using that installation's default share one session across process restarts.
+- For one owner, including a single-user OpenBot installation, omit `--session` consistently. The skill directory determines the default ID. All callers using that installation's default share one session across process restarts.
 - For multiple chats, pass a stable `--session ID` for each conversation on every call. Use the host's thread ID or persist a per-chat UUID. Never generate a new ID per request. The OpenCode adapter handles this automatically.
 
-Read `status` at the start of every turn. Reuse the active preview or run `start` if needed. Give the user a clickable link to the returned `url` when opening or locating the panel. Use the same session and panel for the simulator and USB device.
+Read `status` before each subsequent turn. Reuse the active preview or run `start` if needed. Check `active`, `target` and `url`. When opening or locating the panel, report the actual target and give the user a clickable link to the returned URL. Keep the same session and panel for the simulator and USB device. Opening the project alone leaves connections and playback unchanged.
 
 | Action and options | Behavior |
 | --- | --- |
-| `start` | Open a new panel in a browser by default. Repeated calls return `"reused": true` without a new tab. Use `start --open` to reopen it or `start --no-open` to suppress browser launch. A true `browser_opened` confirms the browser accepted the request. Verify the page separately before reporting that it rendered. |
+| `start` | Open the browser on first launch. Repeated calls return `"reused": true` without a new tab. Use `start --open` to reopen it or `start --no-open` to suppress browser launch. Check `panel_ready` for HTTP delivery of the page and required assets. If false, inspect `panel_error`. A true `browser_opened` confirms launch acceptance. Only report visible rendering if observed. |
+| `status` | Read the current target, controls, tracks, playback state and `ticket` for this session. |
+| `stop` / `close` | `stop` holds the last commanded pose. `close` ends the preview and releases its serial port. |
 | `ports` | List serial ports without opening them. When detection is ambiguous, use the user's selected port in place of `auto`. |
 | `probe --port auto` | Check USB communication without commanding motion. Report the port, firmware and six `device_ranges`. A temporary probe releases its port. An active connection reports its existing information. |
 | `connect --port auto --mm-total MEASURED_MM` | Switch the active simulator to hardware at the same URL. |
@@ -28,29 +30,40 @@ For a connection check, use `probe`. The **OSR device** panel offers port select
 
 Hardware starts in manual measurement mode. Let the user select **Center all axes** and **Finish calibration** in the panel. Use `--centered` on initial startup only if the user confirms all six calibrated midpoint positions. Wait for `device_connected` and `device_ready` with measurement inactive before automatic playback. A software serial test uses `start --hardware --port SIM`. The preview shows commanded coordinates. Physical output applies a bounded serial rate.
 
-## Program writes
+## Play or edit a program
 
-Use `cycle` by default when starting motion, even with just one preset per module. Each preset's `duration_s` sets the time before the next preset or repetition. Keep the cycle running during conversation and planning until a new program takes over or the user stops it. Use `segment` only for a finite program with an explicit overall duration, repetition count or ending. For questions about playback, read `status` and leave the current program running.
+Read `mode`, `phase`, `l0_only`, `measurement.active`, current tracks and the opaque `ticket` from the latest `start` or `status`. Honor manual control and stops. For questions about playback or a decision to keep it, leave the program running and send no write.
 
-1. Read `mode`, `phase`, `l0_only`, `measurement.active`, `control_revision` and the current tracks from `status`. Honor manual control and any stop. Include the observed `control_revision` as `expected_controls` in each program write, including `seal`. When a write is rejected after a control change, discard the stale decision. Use `config` with `mode` (`semantic` or `free`) or a Boolean `l0_only` to apply the user's explicit control changes, then read the returned revision.
-2. For a new program, generate a fresh `stream_id` and an integer `generation` greater than both the observed `generation` and `barrier_generation`. Use the same values for records belonging to that program. Supersede pending work when a newer message changes the decision. When keeping the program, send no write.
+Pass one serialized JSON object as a single argument or use `play -` or `edit -` to read UTF-8 JSON from stdin. The CLI handles stream IDs, generation and sealing for these actions.
+
+| Action | Required payload |
+| --- | --- |
+| `play` | Exactly five top-level fields, `ticket`, `l0`, `move`, `tilt` and `twist`. Each module takes its complete settings object or its own array of 1–16 presets. Each preset contains `duration_s` and complete `settings`. |
+| `edit` | Exactly `ticket` and `edits` for an active cycle. Key `edits` by the modules being changed. Each value is a partial settings object for every preset of that module or an array of partial settings objects, one per preset. An empty object in the array preserves that preset. Change at least one field. The other tracks and their clocks continue. |
+
+Default to `play` for ongoing motion and `edit` for isolated changes. Even one preset cycles until replaced or stopped. A preset's `duration_s` sets the time until the next preset or repetition. Verify the returned stream and `cycling` before reporting successful playback. Use `segment` for an explicit overall duration, count or ending.
+
+Use `config` with `mode` (`semantic` or `free`) or a Boolean `l0_only` for explicit control changes. After any control change, stale ticket or superseding message, discard pending decisions, read `status` again and reassess. Never retry an old decision with a fresh ticket.
+
+## Advanced streaming interface
+
+For incremental or finite streams, include the observed `control_revision` as `expected_controls` in every write, including `seal`. For a new program, generate a fresh `stream_id` and an integer `generation` greater than both `generation` and `barrier_generation` in `status`. Keep those values for records of the same program.
 
 | Action | JSON fields and behavior |
 | --- | --- |
 | `cycle` | Send `stream_id`, `generation`, `expected_controls` and `tracks`. The `tracks` object contains `l0`, `move`, `tilt` and `twist`, each an array of presets. Every preset has `duration_s` and a complete module `settings` object as defined below. All four tracks run repeatedly. |
 | `cycle_append` | Add a subsequent preset using `stream_id`, `generation`, `expected_controls`, `module`, the next zero-based `index` and `preset`. |
-| `cycle_patch` | For a partial edit send a new `generation`, `expected_controls` and `edits`. Each module entry is an object of changed settings for all its presets, or one such object per preset in an array. Other tracks and their clocks continue. |
+| `cycle_patch` | For a partial edit send a new `generation`, `expected_controls` and the same `edits` object used by `edit`. |
 | `segment` | Send `stream_id`, `generation`, `expected_controls`, consecutive `seq` starting at 0, and `segment`. Each finite segment contains positive `duration_s` up to 86400 and complete `l0`, `move`, `tilt` and `twist` settings. After the last received segment it holds the final pose. |
 | `seal` | Send `stream_id` and `expected_controls` after the last record. This finishes the finite sequence or leaves a cycle repeating. |
-| `stop` / `close` | `stop` holds the last commanded pose. `close` ends the preview and releases its serial port. |
 
-Check the returned stream ID and playback state before reporting a change. After submitting a cycle, verify that `cycling` is true for that stream. The Python `status` action reads the current simulator or hardware state. Slash flags in the controls section below belong to OpenCode.
+Check the returned stream ID and playback state before reporting a change. After submitting a cycle, verify that `cycling` is true for that stream. Slash flags in the controls section below belong to OpenCode.
 
 ## Module parameters
 
 | Module | Controls |
 | --- | --- |
-| L0 vertical stroke | `low` and `high` are endpoints in 0..1 with `low <= high`. `up_hz` and `down_hz` independently set upward and downward speeds. A full leg accumulates half a turn. A leg at constant positive frequency takes 0.5 divided by that frequency in seconds. `accel` and `decel` are each 0.05..0.45 and set the eased fractions of normalized leg progress. Velocity reaches zero at each reversal. |
+| Vertical stroke (`l0`) | `low` and `high` are endpoints in 0..1 with `low <= high`. `up_hz` and `down_hz` independently set upward and downward speeds. A full leg accumulates half a turn. A leg at constant positive frequency takes 0.5 divided by that frequency in seconds. `accel` and `decel` are each 0.05..0.45 and set the eased fractions of normalized leg progress. Velocity reaches zero at each reversal. |
 | Translation (`move`) | X moves left/right on L2. Y moves front/back on L1. `x` and `y` are independent base radii in 0..1 relative to half the configured travel. |
 | Tilt (`tilt`) | X tilts left/right on R1. Y tilts front/back on R2. The two radii have the same ranges as translation. `link` accepts `independent` or `move_reverse`. |
 | Twist (`twist`) | `amp` controls R0 excursion in 0..1. `link` accepts `independent`, `move_reverse` or `tilt_reverse`. |

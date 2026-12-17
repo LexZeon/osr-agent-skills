@@ -14,11 +14,13 @@ Motion Lab is an agent skill for embodied AI research. It lets an agent use the 
 Please **DO NOT** use this Agent Skill for any purposes other than making your devices dance. The author takes no responsibility for any unintended scenarios, creative misuses, or physical/digital consequences resulting from how you choose to deploy this local skill. Use at your own risk!
 
 
-**Paste this into a local agent** with permission to download files, run Python 3, start a local server and open your browser.
+**Paste this into a local agent** with permission to download files, run Python, start a local server and open your browser.
 
 ```text
-Get https://github.com/LexZeon/osr-agent-skills locally, read skills/osr-motion-lab/SKILL.md, open only the simulator, verify it and give me a clickable link.
+Use https://github.com/LexZeon/osr-agent-skills
 ```
+
+**For agents** · Follow [AGENTS.md](AGENTS.md) for setup and [the Motion Lab skill](skills/osr-motion-lab/SKILL.md) for subsequent turns. A request to use this repository opens the simulator and returns its link. Connecting hardware and starting motion are separate actions.
 
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
 <p align="center">Already in the project in OpenCode? Type <code>/osr-motion-lab</code>.</p>
@@ -27,13 +29,13 @@ Get https://github.com/LexZeon/osr-agent-skills locally, read skills/osr-motion-
 <a id="quick-start"></a>
 ## 🚀 Start with the simulator
 
-Install Python, download and extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip), and open the folder containing this README in your agent.
+We recommend Python 3.11 or later. The simulator needs no extra packages. On a new computer, you or your agent can run `git clone https://github.com/LexZeon/osr-agent-skills.git` or extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) once. Open the folder containing this README and keep using it across messages.
 
-**Upgrading to v0.12.0?** Stop playback in the old controller, disconnect the device to release the serial port, then close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill. Reopen Motion Lab and look for **OSR device**.
+**Upgrading to v0.12.1?** Stop playback in the old controller, disconnect the device to release the serial port, then close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill. Reopen Motion Lab and look for **OSR device**.
 
 | Where you chat | What to do first |
 | --- | --- |
-| **Codex** or another agent that can read files and run local commands | Say **“Read `skills/osr-motion-lab/SKILL.md`, open my simulator and control it from this chat.”** The agent uses its own model and the Python interface. |
+| **Codex** or another agent that can read files and run local commands | Ask it to **open Motion Lab**. It can use its own model and the Python interface. |
 | **OpenCode** | Select your [local chat model](#local-model) and enter `/osr-motion-lab`. To try built-in motion, click **Play demo** in the panel. |
 
 Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. Motion loops by default, even with one preset. You can ask questions while it plays. The loop continues until you stop it or a new plan takes over. For a finite sequence, specify a total duration, a repetition count or an ending.
@@ -42,14 +44,15 @@ Use the language selector at the top of the simulator to switch between English 
 
 ### From a terminal or OpenBot
 
-Run these commands from the repository root. Check `status` before each turn. The first `start` opens the panel. Repeating it returns `"reused": true` without opening another tab.
+Run this from the repository root. Use `python3 start.py` on macOS or Linux, or `py -3 start.py` if Windows cannot find `python`.
 
 ```shell
-python skills/osr-motion-lab/src/lab.py status
-python skills/osr-motion-lab/src/lab.py start
+python start.py
 ```
 
-If the tab is missing, open the returned `url` or run `start --open`. Use `start --no-open` to skip the browser or `close` to end the session.
+The first launch opens the panel. Check `active`, `target` and `url`. A true `panel_ready` means the server served the page and required assets over HTTP. If the tab is missing, open the returned `url` or run `python start.py --open`. Repeating the original command returns `"reused": true` without opening a new tab.
+
+Check `python start.py status` before each turn. Use `python start.py --no-open` to skip the browser, `python start.py stop` to hold the current pose or `python start.py close` to end the session.
 
 - **One owner**, including an OpenBot installation without stable chat IDs, can omit `--session` on every call. All such calls share one panel keyed to the skill directory, even after the calling process restarts.
 - **Multiple chats** need a separate, stable `--session ID` before the action in every command. Keep the same ID throughout each conversation. OpenCode handles this automatically.

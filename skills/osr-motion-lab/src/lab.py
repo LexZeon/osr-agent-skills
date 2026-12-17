@@ -16,7 +16,7 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
 
 from hardware import HardwareSink, probe_device, serial_ports
@@ -29,7 +29,8 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 11
+HOST_VERSION = 12
+LOOPBACK = build_opener(ProxyHandler({}))
 
 
 def demo_segments():
@@ -65,6 +66,7 @@ class Playback:
                  hardware_settings=None):
         self.lock = threading.RLock()
         self.session = session
+        self.instance = secrets.token_hex(12)
         self.engine = Engine()
         self.hardware = hardware
         self.hardware_settings = hardware_settings
@@ -98,6 +100,12 @@ class Playback:
         self.started = self.accepted_at = self.first_frame_at = None
         self.last_tick = None
         self.last_step_ms = round(FRAME_S * 1000)
+
+    def ticket(self):
+        """Identify the observed program and controls, independent of frame time."""
+        fields = (self.instance, self.control_revision, self.generation, self.barrier,
+                  self.device_generation, self.stream_id)
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:16]
 
     def state(self, include_tracks=True):
         with self.lock:
@@ -140,8 +148,10 @@ class Playback:
                 track_lengths={n: len(t) for n, t in cycle.tracks.items()} if cycle else {},
                 track_durations=cycle.durations() if cycle else {},
             )
-            if include_tracks and cycle:
-                result["tracks"] = cycle.tracks.copy()
+            if include_tracks:
+                result["ticket"] = self.ticket()
+                if cycle:
+                    result["tracks"] = cycle.tracks.copy()
             return result
 
     def align_engine(self):
@@ -467,6 +477,28 @@ class Playback:
         self.accepted_at, self.first_frame_at = time.time(), None
         self.revision += 1
 
+    def submit_program(self, action, data):
+        """Validate and commit an agent's complete decision under the player lock."""
+        if data.get("ticket") != self.ticket():
+            raise ValueError("Stale or missing ticket. Read status and reassess the request.")
+        if not self.connection_done.is_set() or self.closing:
+            raise ValueError("The device connection is changing.")
+        stamp = self._next_generation()
+        if action == "edit":
+            if data.keys() != {"ticket", "edits"}:
+                raise ValueError("edit expects ticket and edits.")
+            self.patch_cycle(dict(generation=stamp, edits=data["edits"]))
+            return
+        if data.keys() != {"ticket", *MODULES}:
+            raise ValueError("play expects ticket, l0, move, tilt and twist.")
+        # With one unchanging preset, residence time never resets its clock.
+        tracks = {name: ([dict(duration_s=1, settings=data[name])]
+                         if isinstance(data[name], dict) else data[name])
+                  for name in MODULES}
+        self.start_cycle(dict(stream_id=secrets.token_hex(10), generation=stamp,
+                              tracks=tracks))
+        self.sealed = True
+
     def command(self, action, data):
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
@@ -490,12 +522,14 @@ class Playback:
             old_controls = (self.mode, self.l0_only, self.measurement.active)
             if action == "measure":
                 self.measure(data)
-            elif self.measurement.active and (action in ("demo", "segment", "seal",
+            elif self.measurement.active and (action in ("demo", "play", "edit", "segment", "seal",
                                                          "cycle", "cycle_append", "cycle_patch")
                                               or "generation" in data):
                 raise ValueError("测量模式中，自动编排已暂停。")
             elif action == "config":
                 self.configure(data)
+            elif action in ("play", "edit"):
+                self.submit_program(action, data)
             elif action == "segment":
                 self.add(data)
             elif action == "cycle":
@@ -713,6 +747,16 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             return False
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or lengths not in ([], ["0"]):
+            # A short unread body can cause Windows to reset the socket before
+            # the client receives the error. Never reuse this connection.
+            self.close_connection = True
+            if ("Transfer-Encoding" not in self.headers and len(lengths) == 1
+                    and len(lengths[0]) <= 5 and lengths[0].isdecimal()):
+                self.connection.settimeout(.25)
+                try:
+                    self.rfile.read(min(int(lengths[0]), 8192))
+                except OSError:
+                    pass
             self.send_error(400, "Preview reads must not include a request body")
             return False
         return True
@@ -849,7 +893,7 @@ def request(meta, action="state", data=None):
                   data=None if data is None else json.dumps(data).encode())
     try:
         # A new USB connection may need the full D1 and D2 query windows.
-        with urlopen(req, timeout=12 if action == "connection" else 2) as reply:
+        with LOOPBACK.open(req, timeout=12 if action == "connection" else 2) as reply:
             result = json.load(reply)
     except HTTPError as exc:
         message = exc.read().decode(errors="replace")
@@ -988,15 +1032,38 @@ def open_panel(url):
         return False
 
 
+def verify_panel(url):
+    """Check the page and all startup assets without opening a serial port."""
+    assets = ("app.css", "ui-strings.js", "runtime-strings.js", "locale.js",
+              "vendor/osr-emulator.js", "app.js")
+    with LOOPBACK.open(url, timeout=3) as page:
+        if b'id="viewport"' not in page.read():
+            raise ValueError("The Motion Lab page is missing. Extract the full skill.")
+    for name in assets:
+        with LOOPBACK.open(Request(url + name, method="HEAD"), timeout=3) as reply:
+            if not int(reply.headers.get("Content-Length", "0")):
+                raise ValueError(f"Empty web asset: {name}")
+
+
+def read_payload(value):
+    if value == "-":
+        raw = sys.stdin.buffer.read(MAX_COMMAND_BYTES + 1)
+        if len(raw) > MAX_COMMAND_BYTES:
+            raise ValueError("The JSON command exceeds the size limit.")
+        value = raw.decode("utf-8-sig")
+    return json.loads(value)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default=installed_session(),
                         help="Stable chat ID. Defaults to one panel for this installation.")
     actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
                "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve",
-               "ports", "probe", "connect", "disconnect")
-    parser.add_argument("action", choices=actions)
-    parser.add_argument("payload", nargs="?", default="{}")
+               "ports", "probe", "connect", "disconnect", "play", "edit")
+    parser.add_argument("action", nargs="?", default="start", choices=actions)
+    parser.add_argument("payload", nargs="?", default="{}",
+                        help="JSON object or - to read UTF-8 JSON from stdin.")
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--open", action="store_true", dest="open_browser",
                          help="Open the panel in the default browser (default for start).")
@@ -1045,13 +1112,19 @@ def main():
     elif args.action == "disconnect":
         result = request(meta, "connection", {"action": "disconnect"})
     else:
-        result = request(meta, args.action, json.loads(args.payload))
+        result = request(meta, args.action, read_payload(args.payload))
     if args.action == "start":
         result["reused"] = meta.get("reused", False)
+        try:
+            verify_panel(result["url"])
+            result["panel_ready"] = True
+        except (OSError, ValueError, HTTPError) as exc:
+            result["panel_ready"] = False
+            result["panel_error"] = str(exc)
     launch = args.open_browser
     if launch is None:
         launch = args.action == "start" and not result["reused"]
-    if launch and meta and args.action != "close":
+    if launch and meta and args.action != "close" and result.get("panel_ready", True):
         result["browser_opened"] = open_panel(meta["url"] + "/")
     print(json.dumps(result), flush=True)
 

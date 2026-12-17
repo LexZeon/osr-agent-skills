@@ -340,12 +340,15 @@ class HardwarePlaybackTest(unittest.TestCase):
                 with (patch.object(sys, "argv", args + flags),
                       patch("lab.start", return_value={"url": address}),
                       patch("lab.request", return_value={"url": address + "/"}),
+                      patch("lab.verify_panel") as verify,
                       patch("lab.webbrowser.open", return_value=True) as launch,
                       redirect_stdout(output)):
                     if expected is False:
                         launch.side_effect = OSError("No browser")
                     main()
                 snapshot = json.loads(output.getvalue())
+                verify.assert_called_once_with(address + "/")
+                self.assertTrue(snapshot["panel_ready"])
                 self.assertEqual(snapshot["url"], address + "/")
                 if expected is None:
                     launch.assert_not_called()
