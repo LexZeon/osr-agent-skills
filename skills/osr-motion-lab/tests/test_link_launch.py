@@ -1,14 +1,14 @@
 """Repository launches against isolated hosts and simulated serial devices."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 from types import SimpleNamespace
 import unittest
@@ -32,6 +32,7 @@ class LinkLaunchTest(unittest.TestCase):
         self.inventory.return_value = [self.port]
         self.link = FakeSerial([b"TCode v0.3\n"] + [
             f"{axis} 0 9999\n".encode() for axis in lab.AXES])
+        self.link.in_waiting = 0
         self.driver.Serial.return_value = self.link
         self.open = self.enterContext(patch("lab.open_panel", return_value=False))
         session = lab.installed_session()
@@ -53,6 +54,88 @@ class LinkLaunchTest(unittest.TestCase):
               redirect_stdout(output)):
             lab.main()
         return json.loads(output.getvalue())
+
+    def reply(self, language, *options):
+        output = StringIO()
+        args = ["lab.py", "launch", "--no-open", "--reply", language, *options]
+        with patch.object(sys, "argv", args), redirect_stdout(output):
+            lab.main()
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("](" + self.meta["url"] + "/)", lines[0])
+        return lines[0]
+
+    def test_reply_reports_the_current_check_and_never_replays_a_previous_probe(self):
+        lab.request(self.meta, "demo", {})
+        zh = self.reply("zh-CN", "--check-usb", "1234:abcd")
+        for item in ("模拟器", "六轴", "循环播放中", "真机未连接", "COM31",
+                     "TCode v0.3", "六轴检查通过", "串口已释放"):
+            self.assertIn(item, zh)
+        self.assertNotIn("真机已连接", zh)
+        self.assertFalse(self.link.is_open)
+        lab.request(self.meta, "config", {"l0_only": True})
+        en = self.reply("en")
+        self.assertIn("Simulator · L0 only · Looping", en)
+        self.assertIn("No active hardware connection", en)
+        for stale in ("COM31", "TCode", "passed", "released"):
+            self.assertNotIn(stale, en)
+        self.driver.Serial.assert_called_once()
+        self.open.assert_not_called()
+
+    def test_english_verified_reply_and_failed_check(self):
+        result = self.reply("en", "--check-usb", "1234:abcd")
+        self.assertIn("Six axes · Waiting for input", result)
+        self.assertIn("Six-axis check passed, port released", result)
+        self.assertNotIn("Hardware connected", result)
+        self.inventory.return_value = []
+        failed = self.reply("en", "--check-usb", "1234:abcd")
+        self.assertIn("No matching USB device", failed)
+        self.assertNotIn("COM31", failed)
+        self.assertNotIn("passed", failed)
+        with patch("lab.verify_panel", side_effect=ValueError("Missing asset")):
+            failed = self.reply("zh-CN", "--check-usb", "1234:abcd")
+        self.assertIn("面板检查失败", failed)
+        self.assertNotIn("检查通过", failed)
+        self.driver.Serial.assert_called_once()
+
+    def test_reply_distinguishes_serial_simulation_and_active_hardware(self):
+        lab.connect_preview(self.meta, "SIM", None)
+        output = self.reply("zh-CN")
+        self.assertIn("模拟串口 SIM", output)
+        self.assertIn("真机未连接", output)
+        self.assertIn("测量模式", output)
+        summary = dict(self.launch("--no-open"), target="hardware", port="COM31",
+                       physical_device_connected=True)
+        self.assertIn("Hardware connected `COM31`", lab.panel_reply(summary, "en"))
+        self.assertIn("真机已连接 `COM31`", lab.panel_reply(summary, "zh-CN"))
+        self.driver.Serial.assert_not_called()
+
+    def test_reply_labels_a_read_only_connection_without_changing_simulator_target(self):
+        self.link.in_waiting = 0
+        zh = self.reply("zh-CN", "--attach-usb", "1234:abcd")
+        en = self.reply("en")
+        for result, label, playback in (
+                (zh, "真机已连接（只读，运动输出已锁定）", "模拟器 · 六轴 · 等待指令"),
+                (en, "Hardware connected (read-only, motion output locked)",
+                 "Simulator · Six axes · Waiting for input")):
+            for item in (label, playback, "COM31", "TCode v0.3", " ".join(lab.AXES)):
+                self.assertIn(item, result)
+            self.assertNotIn("released", result)
+            self.assertNotIn("已释放", result)
+        self.assertEqual(list(self.link.frames), [b"D1\n", b"D2\n"])
+        self.assertTrue(self.link.is_open)
+        lab.request(self.meta, "connection", {"action": "disconnect"})
+        self.assertNotIn("COM31", self.reply("en"))
+        self.driver.Serial.assert_called_once()
+
+    def test_reply_options_are_exclusive_to_launch(self):
+        for args in (["launch", "--brief", "--reply", "en"], ["status", "--reply", "en"],
+                     ["launch", "--reply", "fr"]):
+            with (self.subTest(args=args), patch.object(sys, "argv", ["lab.py", *args]),
+                  redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error):
+                lab.main()
+            self.assertEqual(error.exception.code, 2)
+        self.open.assert_not_called()
 
     def tab(self, name, close=False):
         url = self.meta["url"]
@@ -95,6 +178,82 @@ class LinkLaunchTest(unittest.TestCase):
         with patch("lab.time.monotonic", return_value=time.monotonic() + 91):
             self.assertTrue(presence.update(claim=True)["launch_browser"])
 
+    def test_read_only_port_survives_repeated_links_and_simulated_playback(self):
+        start = lab.request(self.meta, "demo", {})
+        for _ in range(3):
+            report = self.launch("--no-open", "--attach-usb", "1234:abcd")
+            self.assertEqual(report["target"], "simulator")
+            self.assertEqual(report["usb_standby"]["port"], "COM31")
+            self.assertTrue(report["physical_device_connected"])
+            self.assertEqual(report["usb_check"]["status"], "standby")
+            self.assertTrue(report["cycling"])
+        self.assertTrue(self.launch("--no-open")["physical_device_connected"])
+        self.assertIn("运动输出已锁定", self.reply("zh-CN", "--attach-usb", "1234:abcd"))
+        self.assertEqual(lab.probe_session(self.meta, "auto")["source"], "standby")
+        self.assertTrue(self.link.is_open)
+        self.assertEqual(list(self.link.frames), [b"D1\n", b"D2\n"])
+        self.driver.Serial.assert_called_once()
+        self.inventory.assert_called_once()
+        end = lab.request(self.meta, "connection", {"action": "disconnect"})
+        self.assertFalse(self.link.is_open)
+        self.assertNotIn("usb_standby", end)
+        self.assertEqual(end["stream_id"], start["stream_id"])
+        self.assertTrue(end["cycling"])
+
+    def test_transfer_preserves_port_and_requires_travel_then_centering(self):
+        self.launch("--no-open", "--attach-usb", "1234:abcd")
+        with self.assertRaises(ValueError):
+            lab.connect_preview(self.meta, "auto", None)
+        with self.assertRaises(ValueError):
+            lab.connect_preview(self.meta, "SIM", 50)
+        with self.assertRaises(ValueError):
+            lab.connect_preview(self.meta, "COM32", 50)
+        live = lab.connect_preview(self.meta, "auto", 60)
+        self.assertTrue(live["device_connected"] and live["measurement"]["active"])
+        self.assertEqual(live["target"], "hardware")
+        self.assertFalse(live["device_ready"])
+        self.assertNotIn("usb_standby", live)
+        with self.assertRaises(ValueError):
+            lab.request(self.meta, "demo", {})
+        self.assertEqual(self.launch("--no-open", "--attach-usb", "1234:abcd")
+                         ["usb_check"]["status"], "connected")
+        self.assertEqual(list(self.link.frames), [b"D1\n", b"D2\n"])
+        self.driver.Serial.assert_called_once()
+        lab.request(self.meta, "connection", {"action": "disconnect"})
+        self.assertFalse(self.link.is_open)
+
+    def test_standby_removal_does_not_reconnect_or_send_commands(self):
+        self.launch("--no-open", "--attach-usb", "1234:abcd")
+        self.link.close()
+        for _ in range(35):
+            state = lab.request(self.meta)
+            if not state.get("usb_standby"):
+                break
+            time.sleep(.05)
+        self.assertNotIn("usb_standby", state)
+        self.assertEqual(state["usb_check"]["reason"], "disconnected")
+        self.assertFalse(self.launch("--no-open")["physical_device_connected"])
+        self.driver.Serial.assert_called_once()
+        self.assertEqual(list(self.link.frames), [b"D1\n", b"D2\n"])
+
+    def test_cancel_while_attaching_releases_handle(self):
+        ready, resume = Event(), Event()
+        original = hardware._axis_ranges
+
+        def wait_for_disconnect(link):
+            ready.set()
+            resume.wait(3)
+            return original(link)
+
+        with patch.object(hardware, "_axis_ranges", wait_for_disconnect), ThreadPoolExecutor() as pool:
+            attach = pool.submit(lab.request, self.meta, "attach-usb", {"selector": "1234:abcd"})
+            self.assertTrue(ready.wait(2))
+            lab.request(self.meta, "connection", {"action": "disconnect"})
+            resume.set()
+            self.assertEqual(attach.result(3)["reason"], "cancelled")
+        self.assertFalse(self.link.is_open)
+        self.assertNotIn("usb_standby", lab.request(self.meta))
+
     def test_only_explicit_usb_check_queries_firmware_and_releases_port(self):
         start = lab.request(self.meta, "demo", {})
         report = self.launch("--no-open", "--check-usb", "1234:aBcD")
@@ -126,6 +285,11 @@ class LinkLaunchTest(unittest.TestCase):
             self.assertEqual(report["usb_check"]["status"], status)
         url = self.meta["url"]
         req = Request(url + "/api/check-usb", b'{"selector":"1234:abcd"}',
+                      {"Content-Type": "application/json", "Origin": url})
+        with self.assertRaises(HTTPError) as denied:
+            lab.LOOPBACK.open(req, timeout=3)
+        self.assertEqual(denied.exception.code, 403)
+        req = Request(url + "/api/attach-usb", b'{"selector":"1234:abcd"}',
                       {"Content-Type": "application/json", "Origin": url})
         with self.assertRaises(HTTPError) as denied:
             lab.LOOPBACK.open(req, timeout=3)

@@ -17,9 +17,10 @@ function isRepositoryPrompt({prompt, role, metadata}) {
     !["assistant", "tool", "system", "synthetic"].includes(metadata?.source) &&
     !prompt.files?.length && !prompt.agents?.length && !prompt.skills?.length;
 }
-const hostVersion = 14;
+const hostVersion = 15;
 const panelVersion = state => state.host_version >= hostVersion ? "v0.12.4" : "旧版预览";
-const targetLabel = state => state.target !== "hardware" ? "模拟器 · 未连接真机"
+const targetLabel = state => state.usb_standby ? "模拟器 · 真机 " + state.usb_standby.port + " 只读连接 · 运动输出已锁定"
+  : state.target !== "hardware" ? "模拟器 · 未连接真机"
   : state.port === "SIM" ? "模拟串口 · 未连接真机"
   : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
     ? " 已连接 · 待校准" : state.measurement?.active ? " 手动测量中" : " 已就绪");

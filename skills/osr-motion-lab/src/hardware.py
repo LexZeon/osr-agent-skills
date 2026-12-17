@@ -245,21 +245,58 @@ def usb_pair(value):
     return tuple(int(part, 16) for part in value.split(":"))
 
 
-def check_usb_device(selector):
-    """Check a single matching serial device, without falling back to other ports."""
+class UsbStandby:
+    """Hold a verified port independently of the motion engine."""
+
+    def __init__(self, selector, link, firmware, ranges):
+        self.selector = usb_pair(selector)
+        self._link = link
+        self.port = link.port
+        self.firmware = firmware
+        self.ranges = ranges
+
+    def info(self):
+        return dict(port=self.port, firmware=self.firmware, axes=list(self.ranges),
+                    device_ranges=self.ranges.copy())
+
+    def online(self):
+        if self._link is None or not self._link.is_open:
+            return False
+        try:
+            # Detect removal through the open driver handle, without writing.
+            return self._link.in_waiting >= 0
+        except OSError:
+            return False
+
+    def close(self):
+        link, self._link = self._link, None
+        if link is not None:
+            link.close()
+
+    def transfer(self, travel, limits):
+        if not self.online():
+            raise ValueError("The read-only USB connection was lost.")
+        sink = HardwareSink.from_verified(self._link, self.firmware, self.ranges,
+                                          travel, limits=limits)
+        self._link = None
+        return sink
+
+
+def check_usb_device(selector, *, retain=False):
+    """Return the query result and, only on opt-in, a read-only port owner."""
     vid, pid = usb_pair(selector)
     if serial is None:
-        return dict(status="unavailable", reason="pyserial_missing")
+        return dict(status="unavailable", reason="pyserial_missing"), None
     try:
         matches = [info.device for info in list_ports.comports()
                    if getattr(info, "vid", None) == vid and getattr(info, "pid", None) == pid
                    and _port_kind(info) != "other"]
     except (OSError, ValueError):
-        return dict(status="failed", reason="enumeration")
+        return dict(status="failed", reason="enumeration"), None
     if not matches:
-        return dict(status="unavailable", reason="no_match")
+        return dict(status="unavailable", reason="no_match"), None
     if len(matches) != 1:
-        return dict(status="ambiguous", matches=len(matches))
+        return dict(status="ambiguous", matches=len(matches)), None
     port = matches[0]
     try:
         # The VID:PID selection already resolved a physical device. Never
@@ -267,13 +304,19 @@ def check_usb_device(selector):
         link, firmware = _open_resolved(port)
         try:
             ranges = _axis_ranges(link)
+            if retain:
+                standby = UsbStandby(selector, link, firmware, ranges)
+                report = dict(status="standby", **standby.info())
+                link = None
+                return report, standby
         finally:
-            link.close()
+            if link is not None:
+                link.close()
     except (OSError, ValueError) as error:
         if "busy or access was denied" in str(error):
-            return dict(status="busy", port=port)
-        return dict(status="failed", port=port, reason="handshake")
-    return dict(status="verified", port=port, firmware=firmware, axes=list(ranges))
+            return dict(status="busy", port=port), None
+        return dict(status="failed", port=port, reason="handshake"), None
+    return dict(status="verified", port=port, firmware=firmware, axes=list(ranges)), None
 
 
 class HardwareSink:
@@ -327,19 +370,25 @@ class HardwareSink:
         requested = _ranges(limits) if limits is not None else None
         link, firmware, advertised = _open_controller(port)
         try:
-            effective = advertised
-            if requested is not None:
-                effective = {
-                    axis: (max(advertised[axis][0], requested[axis][0]),
-                           min(advertised[axis][1], requested[axis][1]))
-                    for axis in AXES
-                }
-            return cls(link, firmware, effective, mm_total,
-                       device_ranges=advertised,
-                       confirmed_center=confirmed_center)
+            return cls.from_verified(link, firmware, advertised, mm_total,
+                                     limits=requested, confirmed_center=confirmed_center)
         except BaseException:
             link.close()
             raise
+
+    @classmethod
+    def from_verified(cls, link, firmware, advertised, mm_total, *,
+                      limits=None, confirmed_center=False):
+        effective = advertised
+        if limits is not None:
+            requested = _ranges(limits)
+            effective = {
+                axis: (max(advertised[axis][0], requested[axis][0]),
+                       min(advertised[axis][1], requested[axis][1]))
+                for axis in AXES
+            }
+        return cls(link, firmware, effective, mm_total, device_ranges=advertised,
+                   confirmed_center=confirmed_center)
 
     def _envelope(self, stroke, ranges=None):
         ranges = self.ranges if ranges is None else ranges

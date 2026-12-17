@@ -20,9 +20,9 @@ Please **DO NOT** use this Agent Skill for any purposes other than making your d
 https://github.com/LexZeon/osr-agent-skills
 ```
 
-**First time?** A regular chat cannot install a skill from a link alone. If your agent needs permission, tell it “Download this repository, run Python on my computer, start the local server and open the simulator in my browser.” The first launch is stationary and opens no serial port. Send the link again to reuse the panel or reopen a closed tab.
+**First time?** A regular chat cannot install a skill from a link alone. If your agent needs permission, tell it “Download this repository, run Python on my computer, start the local server and open the simulator in my browser.” By default, the link opens a stationary simulator on first use and leaves serial ports closed. Send it again to reuse the panel or reopen a closed tab.
 
-**For local agents** · Follow [AGENTS.md](AGENTS.md) for setup and [SKILL.md](skills/osr-motion-lab/SKILL.md) for controls. With permission, treat the exact URL above (optional trailing `/` or `.git`) as an open request. Use the assigned skill or run `python start.py launch --brief` at the repository root. Return the current panel link, target and phase. Wait for explicit requests before USB access or playback.
+**For local agents** · Follow [AGENTS.md](AGENTS.md) for setup and [SKILL.md](skills/osr-motion-lab/SKILL.md) for controls. With permission, treat the exact URL above (optional trailing `/` or `.git`) as an open request. Use the assigned skill or run `python start.py launch --reply en` at the repository root. Forward the returned Markdown line unchanged. USB access requires [separate authorization](#usb-standby). The link never starts motion.
 
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch the chat alongside the live SR6 simulator and its motion traces" width="720"></a></p>
@@ -50,7 +50,7 @@ In the assistant's **Skills** settings, open the marketplace, paste the reposito
 If the model skips the skill or gives an old status, add this rule to **that assistant's instructions**.
 
 ```text
-When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --brief once per message from this assistant's workspace. If active and panel_ready are true, return this result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --reply en once per message from this assistant's workspace. Forward the new Markdown line unchanged or report the error. Preserve playback. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
 
 ### From a terminal
@@ -58,10 +58,10 @@ When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optio
 Run `git clone https://github.com/LexZeon/osr-agent-skills.git` or extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) once. Run the following command from the folder containing this README. Use `python3` on macOS or Linux, or `py -3` if Windows cannot find `python`.
 
 ```shell
-python start.py launch --brief
+python start.py launch --reply en
 ```
 
-For an installed skill, run `python src/lab.py launch --brief` from its directory. When `active` and `panel_ready` are true, the page and assets are available at `url`. If no tab appears, open that link. Check `target` and `phase` for the current output and playback state.
+For an installed skill, run `python src/lab.py launch --reply en` from its directory. The command returns one Markdown line with the panel link and live status. Open that link if no tab appears. Use `--reply zh-CN` for Chinese or replace `--reply en` with `--brief` for concise JSON.
 
 Read the full output of `python start.py status` before each control request. Add `--no-open` to the launch command to skip the browser. Use `python start.py stop` to hold the current pose or `python start.py close` to end the session.
 
@@ -85,11 +85,26 @@ Read the full output of `python start.py status` before each control request. Ad
 3. **Calibrate.** Click **Center all axes** and wait for the centering sequence. Set the working limits within each device-reported range, then click **Finish calibration** to allow automatic motion. The preview displays commanded positions. Live output uses the L0 coupling and bounded command rate.
 4. **Stop or disconnect.** **Stop** (or `/osr-motion-lab --stop`) holds the last commanded pose. **Disconnect** releases the serial port and returns to the simulator in the same tab. `/osr-motion-lab --close` closes the preview host and releases its port.
 
-**Optional USB check.** To check communication, run `python start.py launch --brief --check-usb VID:PID` with your USB vendor and product IDs, each four hexadecimal digits. Only a single matching port is eligible for the firmware and axis queries (D1 and D2). The check sends no motion commands and releases the port it opens. Read [`usb_check.status`](skills/osr-motion-lab/SKILL.md#usb-access) separately from panel readiness. **SIM** is software only. Only `physical_device_connected: true` indicates a live physical connection. Motion still requires measured travel and calibration.
-
 **Port busy or access denied?** If another session controls the device, use **Disconnect** in its panel. Close any other controller or serial monitor using the port, then click **Refresh** and retry.
 
 Firmware and six-axis range queries were verified on a USB TCode v0.3 controller. Motion and calibration were tested using the software serial sink.
+
+<a id="usb-standby"></a>
+### Optional read-only USB connection
+
+After installing the serial library, you can authorize **one local assistant** to connect when you send the link. Add `--attach-usb VID:PID` to the launch command in [that assistant's instructions](#openbot). Replace `VID:PID` with your USB vendor and product IDs, each four hexadecimal digits. For a one-time connection, run this command from the repository root.
+
+```shell
+python start.py launch --reply en --attach-usb VID:PID
+```
+
+Motion Lab enters **read-only standby** only if exactly one port matches and firmware (D1) and six axis ranges (D2) are verified. Hardware output stays locked while the simulator continues its current loop. For hardware playback, manually enter measured L0 travel in millimeters, click **Connect and calibrate** and complete calibration.
+
+Sending the link again with that instruction reuses the port. Click **Release port** or run `disconnect` in the same session to release it. Replugging the device does not reconnect it automatically. Remove the option from the assistant's instructions to restore the default shortcut.
+
+For a temporary check, use `--check-usb VID:PID` in place of `--attach-usb VID:PID`. It releases any port it opens. The two options are mutually exclusive.
+
+In [`--brief` JSON](skills/osr-motion-lab/SKILL.md#usb-access), `usb_check.status=standby` means `physical_device_connected=true` while `target=simulator`. **SIM** indicates a software serial simulator.
 
 ## OpenCode controls for the simulator and hardware
 

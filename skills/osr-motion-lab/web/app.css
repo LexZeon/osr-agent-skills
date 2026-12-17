@@ -136,7 +136,9 @@ button:focus-visible, input:focus-visible + span, input:focus-visible + i {
   background: #13191d; color: #e9eff2; font: inherit; font-size: 13px;
 }
 .device-travel-row span { flex: 0 0 25px; color: var(--muted); font-size: 12px; }
-.device-port-row button, #device-disconnect { min-height: 34px; }
+.device-port-row button, #device-disconnect, #standby-release { min-height: 34px; }
+#device-standby { overflow-wrap: anywhere; gap: 7px; }
+.connection-state[data-state="standby"] { color: #ebc998; }
 .device-note { color: var(--muted); line-height: 1.4; font-size: 12px; overflow-wrap: anywhere; }
 #device-update-note { margin-top: 8px; }
 #device-ports-status { margin-bottom: 3px; }

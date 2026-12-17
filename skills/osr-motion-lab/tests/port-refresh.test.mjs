@@ -29,7 +29,7 @@ function inventory(...names) {
 }
 
 // Run the actual panel's state polls, advancing a virtual clock without WebGL or USB.
-async function panel(t, {crypto, language} = {}) {
+async function panel(t, {crypto, language, standby} = {}) {
   const nodes = {};
   const el = id => nodes[id] ??= element();
   const document = Object.assign(element(), {
@@ -38,7 +38,7 @@ async function panel(t, {crypto, language} = {}) {
   const select = el("device-port");
   select.replaceChildren(new Option("Auto", "auto"));
   const state = {host_version: 12, session: "test", target: "simulator", phase: "waiting",
-    positions: {}, device_connected: false, device_connecting: false, device_generation: 0};
+    positions: {}, device_connected: false, device_connecting: false, device_generation: 0, usb_standby: standby};
   let now = 0, poll;
   const unexpected = [];
   t.after(() => assert.deepEqual(unexpected, [], "refresh may only read state and ports"));
@@ -46,7 +46,7 @@ async function panel(t, {crypto, language} = {}) {
   const window = Object.assign(element(), {crypto, OSRLocale: locale});
   const view = {
     el, select, state, document, window, scans: 0, ports: inventory(),
-    stateHeaders: [], portHeaders: [], closes: [],
+    stateHeaders: [], portHeaders: [], closes: [], connections: [],
     async advance(ms) {
       now += ms;
       await poll();
@@ -62,6 +62,11 @@ async function panel(t, {crypto, language} = {}) {
       if (method === "POST" && url === "./api/panel-closed" && crypto?.randomUUID) {
         view.closes.push(options);
         throw Error("Preview closed before its final response");
+      }
+      if (method === "POST" && url === "./api/connection" && standby) {
+        view.connections.push(JSON.parse(options.body));
+        Object.assign(state, {usb_standby: null, ...view.afterConnection});
+        return {ok: true, json: async () => ({...state})};
       }
       if (method !== "GET" || !["./api/state", "./api/ports"].includes(url)) unexpected.push({method, url});
       if (url === "./api/state") {
@@ -257,4 +262,80 @@ test("pages without randomUUID still poll and never send a close request", async
   assert.ok(view.stateHeaders.every(headers => !headers?.["X-OSR-Panel"]));
   view.window.pagehide?.();
   assert.equal(view.closes.length, 0);
+});
+
+const standby = {port: "COM3", firmware: "TCode v0.3", axes: ["L0", "L1", "L2", "R0", "R1", "R2"]};
+
+test("a held port stays read-only while simulation runs and can be released independently", async t => {
+  const view = await panel(t, {language: "zh", standby});
+  const {el, window, state, select} = view;
+  assert.equal(el("device-standby").hidden, false);
+  assert.equal(el("device-state").textContent, "真机已连接 · 只读");
+  assert.equal(el("standby-details").textContent, "COM3 · TCode v0.3 · L0 L1 L2 R0 R1 R2");
+  assert.match(el("standby-note").textContent, /输出已锁定.*模拟器.*实测.*毫米.*校准/);
+  assert.equal(el("standby-release").textContent, "释放串口");
+  assert.equal(el("device-ports-status").textContent, "");
+  assert.equal(el("device-connect").disabled, false, "the held port needs no inventory match");
+  assert.equal(el("device-travel").disabled, false);
+  assert.equal(el("standby-release").disabled, false);
+  assert.equal(el("center-all").disabled, true);
+  assert.equal(el("demo").hidden, false);
+  assert.match(el("output-scope").textContent, /^模拟器/);
+  state.phase = "playing";
+  state.usb_check = {status: "verified", port: "COM3"};
+  view.ports = inventory("COM3", "COM7");
+  await view.advance(3000);
+  assert.equal(el("device-usb-check").hidden, true);
+  assert.deepEqual(select.options.map(option => option.value), ["auto", "COM3"]);
+  window.OSRLocale.language = "en";
+  window["osr-language-change"]();
+  assert.equal(el("device-state").textContent, "Device connected · Read-only");
+  assert.match(el("standby-note").textContent, /locked.*simulator.*millimeters/);
+  assert.equal(el("standby-release").textContent, "Release port");
+  assert.deepEqual(view.connections, []);
+  view.afterConnection = {usb_check: null};
+  await el("standby-release").click();
+  assert.deepEqual(view.connections, [{action: "disconnect"}]);
+  assert.equal(el("device-standby").hidden, true);
+  assert.equal(el("device-state").textContent, "Simulator output");
+  assert.equal(el("status").textContent, "Playing");
+  assert.deepEqual(select.options.map(option => option.value), ["auto", "COM3", "COM7"]);
+});
+
+test("only the held device can enter calibration and a positive travel is required", async t => {
+  for (const selected of ["auto", "COM3"]) {
+    const view = await panel(t, {language: "en", standby});
+    const {el, select} = view;
+    view.ports = null;
+    await view.advance(3000);
+    assert.equal(el("device-connect").disabled, false);
+    assert.equal(el("device-connect").textContent, "Connect and calibrate");
+    const travel = el("device-travel");
+    travel.reportValidity = travel.setCustomValidity = noop;
+    const submit = () => el("device-form").submit({preventDefault: noop});
+    travel.valueAsNumber = 0;
+    submit();
+    travel.valueAsNumber = 64.5;
+    select.value = "COM7";
+    submit();
+    assert.deepEqual(view.connections, []);
+    select.value = selected;
+    view.afterConnection = {target: "hardware", port: "COM3", device_connected: true, device_ready: false};
+    submit();
+    await setImmediate();
+    assert.deepEqual(view.connections, [{action: "connect", port: "COM3", mm_total: 64.5}]);
+    assert.equal(el("device-standby").hidden, true);
+    assert.equal(el("device-state").textContent, "Calibration required");
+  }
+});
+
+test("loss of a held connection restores the failed communication check", async t => {
+  const view = await panel(t, {language: "zh", standby});
+  Object.assign(view.state, {usb_standby: null, usb_check: {status: "failed", port: "COM3"}});
+  await view.advance(32);
+  assert.equal(view.el("device-standby").hidden, true);
+  assert.equal(view.el("device-usb-check").hidden, false);
+  assert.equal(view.el("usb-check-result").textContent, "未能验证设备通信。");
+  assert.equal(view.el("device-connect").disabled, true);
+  assert.deepEqual(view.connections, []);
 });

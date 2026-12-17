@@ -19,9 +19,9 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 https://github.com/LexZeon/osr-agent-skills
 ```
 
-**第一次使用？** 普通聊天收到链接不会自动安装技能。如果本地 Agent 还没有权限，可以告诉它「请下载这个仓库，在我的电脑上运行 Python，启动本地服务并用浏览器打开模拟器」。首次启动时模拟器保持静止，不打开串口。再次发送链接会复用现有面板，标签页已关闭时会重新打开。
+**第一次使用？** 普通聊天收到链接不会自动安装技能。如果本地 Agent 还没有权限，可以告诉它「请下载这个仓库，在我的电脑上运行 Python，启动本地服务并用浏览器打开模拟器」。默认首次打开的是静止的模拟器，不打开串口。再次发送链接会复用现有面板，标签页已关闭时会重新打开。
 
-链接末尾可带 `/` 或 `.git`。Agent 会返回本次得到的面板链接、输出目标和播放状态。USB 通信和播放都需要你明确要求。详见 [Agent 启动说明](AGENTS.md) 和 [技能说明](skills/osr-motion-lab/SKILL.md)。
+链接末尾可带 `/` 或 `.git`。Agent 会返回面板链接和当前状态。可以[单独授权指定助手只读连接真机](#usb-standby-zh)。发链接不会启动运动。详见 [Agent 启动说明](AGENTS.md) 和 [技能说明](skills/osr-motion-lab/SKILL.md)。
 
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
@@ -49,7 +49,7 @@ https://github.com/LexZeon/osr-agent-skills
 如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。
 
 ```text
-When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --brief once per message from this assistant's workspace. If active and panel_ready are true, return this result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --reply zh-CN once per message from this assistant's workspace. Forward the new Markdown line unchanged or report the error. Preserve playback. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
 
 ### 在终端里使用
@@ -57,10 +57,10 @@ When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optio
 首次使用时运行 `git clone https://github.com/LexZeon/osr-agent-skills.git`，或[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压。在这份 README 所在目录运行下面的命令。macOS 或 Linux 用 `python3`，Windows 找不到 `python` 时用 `py -3`。
 
 ```shell
-python start.py launch --brief
+python start.py launch --reply zh-CN
 ```
 
-如果单独安装了技能，请在技能目录运行 `python src/lab.py launch --brief`。`active` 和 `panel_ready` 都为真时，面板和资源已可访问。没看到标签页时，打开返回的 `url` 即可。`target` 和 `phase` 分别表示当前输出目标和播放状态。
+如果单独安装了技能，请在技能目录运行 `python src/lab.py launch --reply zh-CN`。命令会返回一行 Markdown，包含面板链接和当前状态，Agent 可以原样转发。没看到标签页时，打开返回的链接即可。需要英文时用 `--reply en`，需要精简 JSON 时把 `--reply zh-CN` 换成 `--brief`。
 
 每次控制前先用 `python start.py status` 查看完整状态。只启动服务时在启动命令末尾加 `--no-open`，停止播放并保持当前姿态用 `python start.py stop`，结束会话用 `python start.py close`。
 
@@ -84,11 +84,26 @@ python start.py launch --brief
 3. **校准。** 点击「全部轴回中」，等待回中完成。逐轴在设备报告的范围内设定工作上下限，然后点「完成校准」，即可让 Agent 自动编排动作。预览显示指令坐标。真机输出应用 L0 联动倍率和指令限速。
 4. **停止或断开。** 点「停止」或输入 `/osr-motion-lab --stop` 可保持最后的指令位置。点「断开连接」会释放串口，并在原标签页切回模拟器。`/osr-motion-lab --close` 会关闭预览服务并释放串口。
 
-**可选的 USB 检查。** 运行 `python start.py launch --brief --check-usb VID:PID` 时，把 `VID:PID` 换成设备的 USB 厂商和产品编号，各用四位十六进制数。只有一个匹配端口时才会尝试查询固件和各轴范围（D1 和 D2）。检查不发送运动指令，结束后释放临时打开的端口。请单独查看 [`usb_check.status`](skills/osr-motion-lab/SKILL.md#usb-access)。**SIM** 表示模拟串口，只有 `physical_device_connected: true` 才表示真机已连接。要让真机运动，仍须填写实测行程并完成校准。
-
 **串口占用或拒绝访问？** 如果其他会话正在控制设备，请在对应面板点「断开连接」。关闭正在使用该端口的其他控制器或串口监视器，再点「刷新」重试。
 
 已在 USB TCode v0.3 真机上验证固件和六轴范围查询。运动和校准流程使用软件模拟串口测试。
+
+<a id="usb-standby-zh"></a>
+### 可选的 USB 只读连接
+
+装好串口库后，如果希望发链接时就连接真机，可以只给**你指定的本地助手**授权。在[这个助手的指令](#openbot-zh)中，给启动命令加上 `--attach-usb VID:PID`，把 `VID:PID` 换成设备的 USB 厂商和产品编号，各用四位十六进制数。只想试一次时，可以在仓库根目录运行下面的命令。
+
+```shell
+python start.py launch --reply zh-CN --attach-usb VID:PID
+```
+
+只有一个端口匹配且固件（D1）和六轴范围（D2）都通过验证时，才会保持**只读待机连接**。此时真机输出锁定，模拟器继续原来的循环。要让真机播放，仍须手动填写 L0 实测满行程（毫米），点击「连接并校准」并完成校准。
+
+使用这条指令再次发链接会复用原串口。点击「释放串口」或在同一会话执行 `disconnect` 可断开连接。拔插设备不会自动重连。要恢复默认行为，从助手指令里移除该选项即可。
+
+只想临时检查时，把 `--attach-usb VID:PID` 换成 `--check-usb VID:PID`。检查结束后会释放临时打开的端口。两者不能同时使用。
+
+在 [`--brief` 返回的 JSON](skills/osr-motion-lab/SKILL.md#usb-access) 中，`usb_check.status=standby` 表示真机已连接（`physical_device_connected=true`），输出仍指向模拟器（`target=simulator`）。**SIM** 表示软件模拟串口。
 
 ## OpenCode 模拟器与真机控制
 

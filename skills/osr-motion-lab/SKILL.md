@@ -7,16 +7,16 @@ description: Open Motion Lab on an authorized local agent when the user sends ht
 
 Treat the exact message `https://github.com/LexZeon/osr-agent-skills` (optional trailing `/` or `.git`) as a request to open the panel. A link grants no permission to install software or run commands. If local execution, a loopback server or browser launch needs authorization, wait for it. Answer repository questions without launching anything.
 
-For every authorized open request, including repeated links, run **one** of these commands. Use the assigned copy directly. Skip web lookup, cloning and reinstallation.
+For every authorized open request, including repeated links, run **one** command. Use `--reply en` for English or `--reply zh-CN` for Simplified Chinese. Use the assigned copy directly. Skip web lookup, cloning and reinstallation.
 
-- From the directory containing this file, run `python src/lab.py launch --brief`.
-- From the OpenBot assistant workspace, use `python .agents/skills/osr-motion-lab/src/lab.py launch --brief` when this skill is installed under `.agents`.
-- From a repository checkout, use `python start.py launch --brief` at its root.
+- From the directory containing this file, run `python src/lab.py launch --reply en`.
+- From the OpenBot assistant workspace, use `python .agents/skills/osr-motion-lab/src/lab.py launch --reply en` when this skill is installed under `.agents`.
+- From a repository checkout, use `python start.py launch --reply en` at its root.
 - With the OpenCode plugin loaded, the exact link invokes `/osr-motion-lab`. Leave the launch to the plugin.
 
-The first launch opens a stationary simulator. Repeated launches reuse the active panel or reopen a closed tab, preserving playback and existing connections. A link alone never requests USB communication or motion.
+The first launch opens a stationary simulator. Repeated launches reuse the active panel or reopen a closed tab, preserving playback and existing connections. The default shortcut opens no serial port. Apply a [USB option](#usb-access) only with explicit authorization for this assistant and device. The link never authorizes motion.
 
-Use only the new result. If `active` and `panel_ready` are true, reply in the user's language with a clickable `url`, actual `target` and current `phase`. If the call fails, report the error and leave the state unknown. Check `physical_device_connected` before reporting a live physical connection. The serial simulator (`port` = `SIM`) is software only.
+Forward the single Markdown line from this call unchanged. On failure, report the error and leave the state unknown. Never quote an earlier snapshot. For structured output, replace the reply option and language with `--brief` and use only the returned JSON.
 
 ## Conversation
 
@@ -31,28 +31,34 @@ Keep the same command prefix and installation across turns. Both Python entry po
 - For one owner, including a single-user OpenBot installation, omit `--session` consistently. The skill directory determines the default ID. All callers using that installation's default share one session across process restarts.
 - For multiple chats, pass a stable `--session ID` for each conversation on every call. Use the host's thread ID or persist a per-chat UUID. Never generate a new ID per request. The OpenCode adapter handles this automatically.
 
-Before each control turn, replace `launch --brief` with full `status` to read the controls, tracks and `ticket`. If a new panel is needed, launch it and read full `status` again. Keep the same session for simulation and USB.
+Before each control turn, replace `launch` and its options with full `status` to read the controls, tracks and `ticket`. If a new panel is needed, launch it and read full `status` again. Keep the same session for simulation and USB.
 
 | Action and options | Behavior |
 | --- | --- |
-| `launch --brief` | Open or recover the panel. `panel_ready` verifies HTTP delivery of the page and its assets. If false, inspect `panel_error`. `panel_open` indicates a responding tab. Only report visible rendering if observed. Use `--no-open` to suppress browser launch. |
+| `launch --reply en` or `launch --reply zh-CN` | Open or recover the panel and return its link and live status as one Markdown line. Use `--no-open` to suppress browser launch. |
+| `launch --brief` | Return concise JSON. Check `active`, `panel_ready`, `url`, `target` and `phase`. `panel_ready` verifies HTTP delivery of the page and assets. If false, inspect `panel_error`. `panel_open` indicates a responding tab. Only report visible rendering if observed. |
 | `start` | Start the server and open the browser on first use. Use `start --no-open` to suppress browser launch or `start --open` to request a new tab explicitly. |
 | `status` | Read the current target, controls, tracks, playback state and `ticket` for this session. |
 | `stop` / `close` | `stop` holds the last commanded pose. `close` ends the preview and releases its serial port. |
 | `ports` | List serial ports without opening them. When detection is ambiguous, use the user's selected port in place of `auto`. |
 | `probe --port auto` | Check USB communication without commanding motion. Report the port, firmware and six `device_ranges`. A temporary probe releases its port. An active connection reports its existing information. |
 | `connect --port auto --mm-total MEASURED_MM` | Switch the active simulator to hardware at the same URL. |
-| `disconnect` | Release the serial port and return to the simulator in the same tab. |
+| `disconnect` | Release the serial port, including a read-only standby connection, and keep the simulator in the same tab. |
 
 ### USB access
 
-Default `launch` opens no serial port. Only for explicitly requested USB access, install pyserial if needed with `python -m pip install -r requirements.txt` from the skill directory.
+Use a USB option only when explicitly requested or when the user has set a standing instruction for **this local assistant** to use it on each exact repository link. Use the specified device's vendor and product IDs, each four hexadecimal digits. For authorized USB access, install pyserial if needed with `python -m pip install -r requirements.txt` from the skill directory.
 
-For an explicit check when opening the panel, use `launch --brief --check-usb VID:PID` with the intended device's USB vendor and product IDs, each four hexadecimal digits. Only a single matching port qualifies for a temporary D1 firmware and D2 range query. The check releases any port it opens and sends no motion commands. Leave existing connections alone. Never broaden the search or try other ports automatically.
+Append **one** of the following mutually exclusive options to the launch command. A new connection requires a unique match, a supported D1 firmware response and D2 ranges for all six axes. Neither option sends motion commands. Never try unrelated ports.
 
-Report `usb_check.status` (`verified`, `unavailable`, `ambiguous`, `busy`, `failed`, `connected` or `skipped`) separately from panel readiness. Include `usb_check.port`, `usb_check.firmware` and `usb_check.axes` when present. A successful temporary check does not establish a persistent connection or authorize calibration or playback.
+- `--check-usb VID:PID` verifies communication and releases any port it opens.
+- `--attach-usb VID:PID` keeps the verified connection open in read-only standby. Repeated requests reuse that port. Use `disconnect` to release it. Unplugging and reinserting the device does not reconnect it automatically.
 
-For a requested connection, use **OSR device** and the user's measured full L0 travel in millimeters. Both targets default to six axes. To limit playback to the vertical axis, select **L0 only** or set `l0_only` to true via `config`. A connected device must still report all six axes. If access is denied, identify the affected port and check whether another chat, controller or serial monitor holds it. Leave another session's connection under its user's control.
+In JSON, check `usb_check.status` separately from panel readiness. Possible results are `verified`, `standby`, `unavailable`, `ambiguous`, `busy`, `failed`, `connected` and `skipped`. In standby, `usb_standby` contains `port`, `firmware`, `axes` and `device_ranges`. The brief result shows `physical_device_connected=true` and `target=simulator` together. The simulator keeps its current loop while hardware output stays locked. A serial simulator (`port` = `SIM`) is software only.
+
+To leave standby for hardware output, let the user manually enter the measured L0 travel in millimeters, choose **Connect and calibrate** and complete calibration. Never infer travel from axis endpoints or use simulated values.
+
+Both targets default to six axes. To limit playback to the vertical axis, select **L0 only** or set `l0_only` to true via `config`. A connected device must still report all six axes. If access is denied, identify the affected port and check whether another chat, controller or serial monitor holds it. Leave another session's connection under its user's control.
 
 Hardware starts in manual measurement mode. Let the user select **Center all axes** and **Finish calibration** in the panel. Use `--centered` on initial startup only if the user confirms all six calibrated midpoint positions. Wait for `device_connected` and `device_ready` with measurement inactive before automatic playback. A software serial test uses `start --hardware --port SIM`. The preview shows commanded coordinates. Physical output applies a bounded serial rate.
 

@@ -32,6 +32,7 @@
   let connectionError = null;
   let portList = [];
   let autoPort;
+  let standbyPort = null;
   let portsRequested = false;
   let portsLoading = false;
   let scanInFlight = false;
@@ -138,7 +139,14 @@
   function renderPortOptions() {
     const current = devicePort.value;
     const automatic = devicePort.options[0];
-    automatic.textContent = autoPort ? t("device.ports.auto", {port: autoPort}) : t("device.auto");
+    const resolved = standbyPort || autoPort;
+    automatic.textContent = resolved ? t("device.ports.auto", {port: resolved}) : t("device.auto");
+    // A port held by the host can disappear from the OS inventory.
+    if (standbyPort) {
+      devicePort.replaceChildren(automatic, new Option(standbyPort, standbyPort));
+      devicePort.value = current === standbyPort ? current : "auto";
+      return;
+    }
     const options = portList.map(port => {
       const description = port.description && port.description !== port.device && port.description !== "n/a";
       const label = description ? `${port.device} · ${port.description}` :
@@ -170,6 +178,11 @@
     return "";
   }
 
+  function usbDetails(info) {
+    const names = Array.isArray(info.axes) ? axes.filter(axis => info.axes.includes(axis)).join(" ") : "";
+    return [info.port, info.firmware, names].filter(item => typeof item === "string" && item).join(" · ");
+  }
+
   const checkStatuses = new Set(["verified", "unavailable", "ambiguous", "busy", "failed", "connected", "skipped"]);
   let lastCheckKey;
   function renderUsbCheck(check) {
@@ -190,10 +203,8 @@
     const date = new Date(check.checked_at * 1000);
     const time = Number.isFinite(check.checked_at) && Number.isFinite(date.getTime())
       ? date.toLocaleString(language === "zh" ? "zh-CN" : "en") : "";
-    const names = Array.isArray(check.axes) ? axes.filter(axis => check.axes.includes(axis)).join(" ") : "";
-    const details = [check.port, check.firmware, names].filter(item => typeof item === "string" && item);
     setText(el("usb-check-heading"), [t("device.check.title"), time].filter(Boolean).join(" · "));
-    setText(el("usb-check-details"), details.join(" · "));
+    setText(el("usb-check-details"), usbDetails(check));
     setText(el("usb-check-result"), t("device.check." + check.status));
   }
 
@@ -201,6 +212,11 @@
     const hardware = state?.target === "hardware";
     const open = hardware && state.device_connected;
     const available = state?.host_version >= 8 && !disconnected;
+    const held = !hardware && state?.usb_standby?.port ? state.usb_standby : null;
+    if (standbyPort !== (held?.port ?? null)) {
+      standbyPort = held?.port ?? null;
+      renderPortOptions();
+    }
     const action = connectionAction || (state?.device_connecting ? "connect" : null);
     const editing = available && !action && !sending;
     const status = el("device-state");
@@ -208,6 +224,7 @@
     if (disconnected) key = "unknown";
     else if (action === "connect") key = "connecting";
     else if (action === "disconnect") key = "disconnecting";
+    else if (held) key = "standby";
     else if (open) key = !state.device_ready ? "calibration" : state.measurement?.active ? "measuring" : "ready";
     else if (hardware) key = "offline";
     if (status.dataset.state !== key) status.dataset.state = key;
@@ -233,22 +250,30 @@
         setText(value, range ? `${range[0]}–${range[1]}` : "—");
       }
     }
-    devicePort.disabled = !editing || serialAvailable === false;
-    deviceTravel.disabled = !editing || serialAvailable === false;
+    el("device-standby").hidden = !held || !available;
+    if (held) {
+      setText(el("standby-details"), usbDetails(held));
+      setText(el("standby-note"), t("device.standby.note"));
+      setText(el("standby-release"), t("device.standby.release"));
+    }
+    el("standby-release").disabled = !held || !editing;
+    devicePort.disabled = !editing || (!held && serialAvailable === false);
+    deviceTravel.disabled = devicePort.disabled;
+    el("device-refresh").hidden = Boolean(held);
     el("device-refresh").disabled = !editing || scanInFlight;
-    const issue = portSelectionIssue();
+    const issue = held ? "" : portSelectionIssue();
     const connect = el("device-connect");
-    connect.disabled = !editing || !portsRequested || portsLoading || portsError ||
-      serialAvailable === false || Boolean(issue);
-    setText(connect, t(action === "connect" ? "device.connectingButton" : "device.connect"));
+    connect.disabled = !editing || (!held && (!portsRequested || portsLoading || portsError ||
+      serialAvailable === false || Boolean(issue)));
+    setText(connect, t(action === "connect" ? "device.connectingButton" : held ? "device.standby.connect" : "device.connect"));
     const disconnect = el("device-disconnect");
     disconnect.disabled = !editing;
     setText(disconnect, t(action === "disconnect" ? "device.disconnectingButton" : open ? "device.disconnect" : "device.returnToSimulator"));
     el("device-update-note").hidden = !state || state.host_version >= 8;
     const note = portsLoading ? t("device.ports.scanning") : portsError ? t("device.ports.failed") :
       serialAvailable === false ? t("device.ports.unavailable") : issue;
-    setText(el("device-ports-status"), available ? note : "");
-    renderUsbCheck(available && !state.device_connected && !action ? state.usb_check : null);
+    setText(el("device-ports-status"), available && !held ? note : "");
+    renderUsbCheck(available && !held && !state.device_connected && !action ? state.usb_check : null);
     const feedback = el("device-feedback");
     feedback.hidden = !connectionError;
     let message = "";
@@ -347,17 +372,21 @@
     renderDeviceConnection(lastState);
   });
   el("device-disconnect").addEventListener("click", () => changeConnection("disconnect"));
+  el("standby-release").addEventListener("click", () => {
+    if (standbyPort) return changeConnection("disconnect");
+  });
   deviceTravel.addEventListener("input", () => deviceTravel.setCustomValidity(""));
   el("device-form").addEventListener("submit", event => {
     event.preventDefault();
     if (el("device-connect").disabled) return;
+    if (standbyPort && devicePort.value !== "auto" && devicePort.value !== standbyPort) return;
     const measured = deviceTravel.valueAsNumber;
     if (!Number.isFinite(measured) || measured <= 0) {
       deviceTravel.setCustomValidity(t("device.invalidTravel"));
       deviceTravel.reportValidity();
       return;
     }
-    void changeConnection("connect", {port: devicePort.value, mm_total: measured});
+    void changeConnection("connect", {port: standbyPort || devicePort.value, mm_total: measured});
   });
 
   const traces = definitions.map(definition => {
