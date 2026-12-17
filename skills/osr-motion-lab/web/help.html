@@ -1,16 +1,16 @@
 <!doctype html>
-<html lang="en" data-title-en="Help · Six-axis motion preview" data-title-zh="使用帮助 · 六轴动作预览">
+<html lang="en" data-title-en="Help · OSR Motion Lab" data-title-zh="使用帮助 · OSR Motion Lab">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Help · Six-axis motion preview</title>
-  <link rel="stylesheet" href="./app.css?v=locale1">
-  <script defer src="./locale.js"></script>
+  <title>Help · OSR Motion Lab</title>
+  <link rel="stylesheet" href="./app.css?v=0.12.0">
+  <script defer src="./locale.js?v=0.12.0"></script>
 </head>
 <body>
   <main class="user-help">
     <header class="page-heading">
-      <h1><span data-language-section="en">Six-axis preview help</span><span data-language-section="zh" lang="zh-CN" hidden>六轴动作预览使用帮助</span></h1>
+      <h1><span data-language-section="en">OSR Motion Lab help</span><span data-language-section="zh" lang="zh-CN" hidden>OSR Motion Lab 使用帮助</span></h1>
       <label>
         <span data-language-section="en">Language</span><span data-language-section="zh" lang="zh-CN" hidden>界面语言</span>
         <select class="language-select" id="language-select">
@@ -66,13 +66,29 @@
       <h2 id="controls"><span data-language-section="en">Choose a mode or stop playback</span><span data-language-section="zh" lang="zh-CN" hidden>选择模式与停止播放</span></h2>
       <div data-language-section="en">
         <p>Your mode choice applies to the agent’s next reply and motion plan in this chat. With <strong>Follow intent</strong>, the agent follows your request. With <strong>Free choice</strong>, it can follow all or part of it, choose something else, or keep the current motion. Both modes respect <strong>Stop</strong> and <strong>L0 only</strong>.</p>
-        <p><strong>Play demo</strong> starts a built-in loop with multiple modules. <strong>Stop</strong> holds the current pose immediately. <strong>L0 only</strong> pauses the other modules and their preset timers. In OpenCode, <code>/osr-motion-lab --stop</code> also stops playback. Enter <code>/osr-motion-lab --status</code> for the latest decision, preview address and measured response times.</p>
+        <p><strong>Play demo</strong> starts a built-in loop with multiple modules. <strong>Stop</strong> stays visible at the top during playback and measurement and holds the current commanded pose. <strong>L0 only</strong> pauses the other modules and their preset timers. In OpenCode, <code>/osr-motion-lab --stop</code> also stops playback. Enter <code>/osr-motion-lab --status</code> for the latest decision, preview address and measured response times.</p>
+        <p>In the <strong>Output monitor</strong>, the dot marks the commanded coordinate and the shaded segment shows the saved working range. Expand <strong>Latest TCode frame</strong> to copy the frame.</p>
         <p>Use the <strong>Model thinking</strong> switch in the preview or type <code>/osr-think on</code> or <code>/osr-think off</code> in OpenCode. Both update the same chat setting for the next reply and plan. Enter <code>/osr-think</code> to check the setting. The current loop keeps playing during the switch.</p>
       </div>
       <div data-language-section="zh" lang="zh-CN" hidden>
         <p>在预览里切换后，同一聊天的下一句回复和编排都会使用所选模式。「跟随语义」按你的意图选择动作。「自由选择」由 AI 决定完整采纳、只采纳一部分、另选动作或维持当前动作。两种模式都支持停止和「只使用 L0」。</p>
-        <p>点「播放示例」可以直接查看多模块循环。点「停止」会立即保位。「只使用 L0」会暂停其他模块的运动和预设计时。在 OpenCode 里输入 <code>/osr-motion-lab --stop</code> 也可停止播放。输入 <code>/osr-motion-lab --status</code> 可查看本轮决定、预览地址和已测得的响应时间。</p>
+        <p>点「播放示例」可以直接查看多模块循环。「停止」在播放和测量时都显示在顶部，点击后保持当前指令位置。「只使用 L0」会暂停其他模块的运动和预设计时。在 OpenCode 里输入 <code>/osr-motion-lab --stop</code> 也可停止播放。输入 <code>/osr-motion-lab --status</code> 可查看本轮决定、预览地址和已测得的响应时间。</p>
+        <p>在「输出监看」中，圆点表示当前指令坐标，色带表示已保存的工作范围。展开「最新 TCode 帧」即可复制指令。</p>
         <p>在预览中使用「模型思考」开关，或在 OpenCode 输入 <code>/osr-think on</code>、<code>/osr-think off</code>，都会更新本聊天下一轮回复及编排的思考设置。输入 <code>/osr-think</code> 可查看当前设置。切换时，正在播放的循环会继续。</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="connection">
+      <h2 id="connection"><span data-language-section="en">Connect a USB device</span><span data-language-section="zh" lang="zh-CN" hidden>连接 USB 设备</span></h2>
+      <div data-language-section="en">
+        <p>Plug in your device and open the <strong>OSR device</strong> panel. Refresh the serial port list and choose a port, or use automatic detection. Enter your measured full L0 travel in millimeters and choose <strong>Connect OSR</strong>. The controller must report firmware and all six position axes over TCode at 115200 baud.</p>
+        <p><strong>Auto detect</strong> shows the candidate port. If there are several candidates, select the device’s port. If the port is busy, disconnect it in the other controller or preview before retrying.</p>
+        <p>Check the firmware and device ranges in the panel. Use <strong>Center all axes</strong> to begin calibration. To release the serial port and return to the simulator in this tab, choose <strong>Disconnect</strong>.</p>
+      </div>
+      <div data-language-section="zh" lang="zh-CN" hidden>
+        <p>用 USB 数据线接上设备，打开「OSR 设备」面板。刷新串口列表，选定端口或使用自动识别，填入 L0 实测满行程（毫米），再点「连接 OSR」。控制器需以 115200 波特率通过 TCode 报告固件和全部六个位置轴。</p>
+        <p>「自动识别」会显示候选串口。若有多个候选，请在列表中选择设备对应的串口。若串口被占用，请先在其他控制器或预览中断开它，再重试。</p>
+        <p>连接后可在面板查看固件和设备报告的范围。点击「全部轴回中」开始校准。点击「断开连接」会释放串口，并在当前标签页回到模拟器。</p>
       </div>
     </section>
 

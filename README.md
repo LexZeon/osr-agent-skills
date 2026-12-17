@@ -3,7 +3,7 @@
 <h1 align="center">OSR Agent Skills</h1>
 <p align="center"><strong>Tell an AI “like gentle rain” or “more up and down.” Watch it choose how a machine should move.</strong></p>
 
-These skills let an agent use the meaning and mood of a conversation to make a mechanical device “dance.” They are tools for embodied AI research. Codex and other agents with local command access can drive the Python controllers directly. OpenCode also has ready-made slash commands. Motion Lab uses one six-axis motion engine for the browser preview and compatible USB hardware.
+Motion Lab is an agent skill for embodied AI research. It lets an agent use the meaning and mood of a conversation to make a mechanical device “dance.” One browser panel controls the six-axis simulator and compatible USB hardware. Codex and other agents can run Motion Lab locally with Python. OpenCode also has ready-made slash commands.
 
 > **Adults only. This project is intended for adults. Minors are prohibited.**
 
@@ -23,55 +23,61 @@ Please **DO NOT** use this Agent Skill for any purposes other than making your d
 
 Install Python, download and extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip), and open the folder containing this README in your agent.
 
+**Upgrading to v0.12.0?** Stop playback in the old controller, disconnect the device to release the serial port, then close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill. Reopen Motion Lab and look for **OSR device**.
+
 | Where you chat | What to do first |
 | --- | --- |
 | **Codex** or another agent that can read files and run local commands | Say **“Read `skills/osr-motion-lab/SKILL.md`, open my simulator and control it from this chat.”** The agent uses its own model and the Python interface. |
-| **OpenCode** | Enter `/osr-motion-lab --demo` to see built-in motion. For conversation, select your [local chat model](#local-model) and enter `/osr-motion-lab --semantic`. |
+| **OpenCode** | Select your [local chat model](#local-model) and enter `/osr-motion-lab`. To try built-in motion, click **Play demo** in the panel. |
 
-Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. An ongoing motion loops while you chat, until a new one takes over or you stop it.
+Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. Motion loops by default, even with one preset. You can ask questions while it plays. The loop continues until you stop it or a new plan takes over. For a finite sequence, specify a total duration, a repetition count or an ending.
 
 Use the language selector at the top of the simulator to switch between English and 中文. The preview and its help page remember your choice. You can keep chatting with the agent in either language.
 
-To try the same preview from a terminal, run these lines from the repository root. The first opens a browser. The second plays the built-in demo. Close that session later with `python skills/osr-motion-lab/src/lab.py --session preview close`.
+### From a terminal or OpenBot
+
+Run these commands from the repository root. Check `status` before each turn. The first `start` opens the panel. Repeating it returns `"reused": true` without opening another tab.
 
 ```shell
-python skills/osr-motion-lab/src/lab.py --session preview start --open
-python skills/osr-motion-lab/src/lab.py --session preview demo
+python skills/osr-motion-lab/src/lab.py status
+python skills/osr-motion-lab/src/lab.py start
 ```
+
+If the tab is missing, open the returned `url` or run `start --open`. Use `start --no-open` to skip the browser or `close` to end the session.
+
+- **One owner**, including an OpenBot installation without stable chat IDs, can omit `--session` on every call. All such calls share one panel keyed to the skill directory, even after the calling process restarts.
+- **Multiple chats** need a separate, stable `--session ID` before the action in every command. Keep the same ID throughout each conversation. OpenCode handles this automatically.
 
 <a id="hardware"></a>
 ## 🔌 Connect a real device
 
-You need a USB T-Code controller that advertises all six position axes (L0, L1, L2, R0, R1 and R2), a data cable, and a calibrated device. The new Motion Lab hardware output uses its existing motion programs, maps them into the controller's advertised working ranges and opens the same browser preview automatically.
+**Connect from the same Motion Lab panel.** The simulator and hardware use all six axes by default. Switch on **L0 only** for vertical output. The device must still be a calibrated USB T-Code controller reporting all six axes (L0, L1, L2, R0, R1 and R2).
 
 1. **Install the Python serial library once.** Run this command in the extracted repository folder.
 
    ```powershell
-   python -m pip install -r skills/osr-love-bridge-v4/requirements.txt
+   python -m pip install -r skills/osr-motion-lab/requirements.txt
    ```
 
-2. **Connect all six axes.** Power the device according to its instructions and plug its USB cable into the computer. Select your local model and start a new OpenCode chat.
+2. **Connect from the preview.** Power the device according to its instructions and plug in the USB data cable. In Codex, ask the agent to open Motion Lab in this chat. In OpenCode, enter `/osr-motion-lab`. In **OSR device**, click **Refresh**, select **Auto detect** or your USB serial port, and enter **Measured L0 full travel** in millimeters. Click **Connect OSR** to check the firmware and six-axis ranges and enter measurement mode.
+3. **Calibrate.** Click **Center all axes** and wait for the centering sequence. Set the working limits within each device-reported range, then click **Finish calibration** to allow automatic motion. The preview displays commanded positions. Live output uses the L0 coupling and bounded command rate.
+4. **Stop or disconnect.** **Stop** (or `/osr-motion-lab --stop`) holds the last commanded pose. **Disconnect** releases the serial port and returns to the simulator in the same tab. `/osr-motion-lab --close` closes the preview host and releases its port.
 
-   ```text
-   /osr-motion-lab --hardware --mm-total 65
-   ```
+**Check the connection first.** In Codex, ask “Load Motion Lab and check my USB device without moving it.” The agent can report the port, firmware and six axis ranges without a travel measurement. A temporary check releases the port. An existing connection returns its stored device information. [Motion Lab commands](skills/osr-motion-lab/SKILL.md#direct-python-interface)
 
-   Replace 65 with your measured full L0 travel in millimeters. The command checks firmware and axes, selects the serial port automatically, and opens the preview in measurement mode. Add `--port COM7` (your actual port) if multiple ports are detected.
-3. **Calibrate, then let the agent choose.** In measurement mode, click **Center all axes** and wait for the centering sequence. Select each axis, adjust its position and save or edit the working limits within the firmware's ranges. Exit measurement to allow automatic motion. Choose Follow intent or Free choice, switch thinking on or off in the panel, and chat as you would with the simulator. Use `--centered` at connection only if you have already confirmed all six calibrated midpoint positions. The physical output applies the same L0 coupling and a bounded command rate. The preview shows commanded positions. The firmware does not supply measured position feedback.
-4. **Pause or disconnect.** Click Stop or use `/osr-motion-lab --stop` to hold the last commanded pose. Use `/osr-motion-lab --close` to disconnect and release the serial port. Reenter `/osr-motion-lab` to reopen an already connected preview.
+**Port busy or access denied?** If another session controls the device, use **Disconnect** in its panel. Close any other controller or serial monitor using the port, then click **Refresh** and retry.
 
-For Codex or other local agents, load [the Motion Lab skill](skills/osr-motion-lab/SKILL.md) and specify the measured travel and hardware target. To exercise the entire six-axis serial output path without connecting a device, use `/osr-motion-lab --hardware --port SIM`.
+Firmware and six-axis range queries were verified on a USB TCode v0.3 controller. Motion and calibration were tested using the software serial sink.
 
-The new six-axis transport has been verified with a software serial sink. Physical hardware compatibility depends on the firmware and calibration. The [legacy V4 bridge](skills/osr-love-bridge-v4/README.md) remains available for L0-only devices using `/osr-love-bridge-v4`. Use one controller at a time.
-
-## OpenCode preview controls
+## OpenCode controls for the simulator and hardware
 
 | In the project chat | What happens |
 | --- | --- |
-| `/osr-motion-lab --semantic` | The six-axis preview follows your intent. Questions leave the current motion playing. |
+| `/osr-motion-lab` · `/osr-motion-lab --status` | Open this chat's panel or check the current output target and preview address. |
+| `/osr-motion-lab --semantic` | Follow your intent. Questions leave the current motion playing. |
 | `/osr-motion-lab --free` | The agent can follow, adapt, choose another motion or keep its current one. |
-| `/osr-motion-lab --l0-only` · `--all` | Use just the vertical axis in the preview, or enable all six axes. |
-| `/osr-motion-lab --stop` | Pause the preview and hold its current pose. |
+| `/osr-motion-lab --l0-only` · `--all` | Use just the vertical axis or enable all six axes. |
+| `/osr-motion-lab --stop` | Stop playback and hold the current pose. |
 | `/osr-motion-lab --close` | Close this preview and release its USB device, if connected. |
 | `/osr-think on` · `/osr-think off` | Enable thinking or return to fast mode for the next reply and motion plan. |
 | `/osr-think` | Show the thinking preference for the current chat. |
@@ -92,5 +98,4 @@ The example sends chat to `http://127.0.0.1:11434/v1`. The background planner us
 ### 🔍 Explore the project
 
 - [Motion Lab](skills/osr-motion-lab/SKILL.md) documents the four modules, speed curves and how vertical position scales the other axes. These gains govern software output. Mechanical collision clearance depends on the device.
-- [Live Bridge V4](skills/osr-love-bridge-v4/README.md) documents device discovery, the vertical working range and how to set the measured stroke length.
 - [MIT license](LICENSE) covers the original skill code. The bundled [SR6 emulator and its dependencies](skills/osr-motion-lab/web/vendor/ORIGIN.md) retain their upstream licenses and credits.

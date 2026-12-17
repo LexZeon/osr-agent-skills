@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 import webbrowser
 
-from hardware import HardwareSink
+from hardware import HardwareSink, probe_device, serial_ports
 from measurement import Measurement, coordinate
 from motion import AXES, MODULES, Cycle, Engine, validate_segment
 from thinking import read_thinking, write_thinking
@@ -28,7 +29,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 7
+HOST_VERSION = 11
 
 
 def demo_segments():
@@ -60,22 +61,30 @@ def generation(value):
 
 
 class Playback:
-    def __init__(self, session, settings=None, hardware=None):
+    def __init__(self, session, settings=None, hardware=None, *,
+                 hardware_settings=None):
         self.lock = threading.RLock()
         self.session = session
         self.engine = Engine()
         self.hardware = hardware
+        self.hardware_settings = hardware_settings
+        if hardware is not None and hardware_settings is None:
+            self.hardware_settings, settings = settings, None
+        self.connection_done = threading.Event()
+        self.connection_done.set()
+        self.connection_cancelled = False
+        self.closing = False
+        self.device_generation = 0
         self.device_error = None
         self.manual_target = None
-        self.positions = dict(hardware.positions) if hardware else dict.fromkeys(AXES, 5000)
-        self.measurement = Measurement(settings)
-        if hardware:
-            self.measurement.limits = dict(hardware.ranges)
-            self.measurement.select(self.measurement.axis, self.positions)
-            self.measurement.active = True
-            self.align_engine()
+        self.simulator_positions = dict.fromkeys(AXES, 5000)
+        self.positions = dict(self.simulator_positions)
+        self.simulator_measurement = Measurement(settings)
+        self.measurement = self.simulator_measurement
         self.mode = "semantic"
         self.l0_only = False
+        if hardware:
+            self.prepare_hardware(hardware, Measurement(self.hardware_settings))
         self.revision = self.frames = self.control_revision = 0
         self.phase = "measuring" if hardware else "waiting"
         self.stream_id = None
@@ -105,6 +114,8 @@ class Playback:
                 target="hardware" if self.hardware else "simulator",
                 port=self.hardware.port if self.hardware else None,
                 device_connected=bool(self.hardware and self.hardware.active),
+                device_connecting=not self.connection_done.is_set(),
+                device_generation=self.device_generation,
                 device_error=self.device_error,
                 firmware=self.hardware.firmware if self.hardware else None,
                 device_ranges=dict(self.hardware.device_ranges) if self.hardware else None,
@@ -136,6 +147,88 @@ class Playback:
     def align_engine(self):
         self.engine.resume_at({axis: self.measurement.normalized(axis, pos)
                                for axis, pos in self.positions.items()})
+
+    def prepare_hardware(self, sink, measurement):
+        self.hardware = sink
+        self.device_generation += 1
+        self.positions = dict(sink.positions)
+        self.measurement = measurement
+        measurement.limits = dict(sink.ranges)
+        measurement.select("L0" if self.l0_only else measurement.axis, self.positions)
+        measurement.active = True
+        self.last_step_ms = round(FRAME_S * 1000)
+        self.align_engine()
+
+    def change_connection(self, data):
+        if data == {"action": "disconnect"}:
+            with self.lock:
+                self.cancel_connection()
+                if self.hardware is not None:
+                    self.close_hardware()
+                    self.hardware = self.device_error = None
+                    self.positions = dict(self.simulator_positions)
+                    self.measurement = self.simulator_measurement
+                    self.measurement.active = False
+                    self.measurement.last_line = None
+                    self.measurement.select(self.measurement.axis, self.positions)
+                    self.last_step_ms = round(FRAME_S * 1000)
+                    self.align_engine()
+                return self.state()
+        if data.keys() != {"action", "port", "mm_total"} or data["action"] != "connect":
+            raise ValueError("Expected connect with a port and measured L0 travel, or disconnect.")
+        port, travel = data["port"], data["mm_total"]
+        if not isinstance(port, str) or not port.strip() or len(port) > 256:
+            raise ValueError("Choose a serial port or Auto detect.")
+        if type(travel) not in (int, float) or not math.isfinite(travel) or travel <= 0:
+            raise ValueError("Measured full L0 travel must be positive.")
+        with self.lock:
+            if self.closing:
+                raise ValueError("The preview is closing.")
+            if not self.connection_done.is_set():
+                raise ValueError("A connection is already being checked.")
+            if self.hardware and self.hardware.active:
+                raise ValueError("Disconnect the current device before connecting another.")
+            self.connection_cancelled = False
+            self.connection_done.clear()
+        sink = None
+        try:
+            measurement = Measurement(self.hardware_settings)
+            saved = self.hardware_settings and self.hardware_settings.is_file()
+            limits = measurement.limits if saved else None
+            try:
+                sink = HardwareSink.open(port.strip(), travel, limits=limits)
+            except OSError as exc:
+                raise ValueError(str(exc) or "Could not open the serial port.") from exc
+            with self.lock:
+                if self.connection_cancelled:
+                    raise ValueError("Connection cancelled.")
+                if self.hardware is None:
+                    self.simulator_positions = dict(self.positions)
+                self.prepare_hardware(sink, measurement)
+                sink = None
+                self.device_error = None
+                self.barrier = self.generation = self._next_generation()
+                self._clear("measuring")
+                self.control_revision += 1
+        finally:
+            try:
+                if sink is not None:
+                    sink.close()
+            finally:
+                self.connection_done.set()
+        return self.state()
+
+    def cancel_connection(self):
+        if not self.connection_done.is_set():
+            self.connection_cancelled = True
+
+    def shutdown_hardware(self):
+        with self.lock:
+            if not self.closing:
+                self.closing = True
+                self.cancel_connection()
+                if self.hardware and self.hardware.active:
+                    self.close_hardware()
 
     def restore_idle(self, snapshot):
         """Keep an open browser and its held pose across a host update."""
@@ -377,6 +470,8 @@ class Playback:
     def command(self, action, data):
         if not isinstance(data, dict):
             raise ValueError("A JSON object is required")
+        if action == "connection":
+            return self.change_connection(data)
         if action == "thinking":
             if data.keys() != {"enabled"} or type(data["enabled"]) is not bool:
                 raise ValueError("Invalid thinking setting")
@@ -384,7 +479,7 @@ class Playback:
             return self.state()
         with self.lock:
             if self.hardware and not self.hardware.active and action not in ("stop", "config"):
-                raise ValueError("Hardware connection closed. Close the preview and reconnect.")
+                raise ValueError("Hardware connection closed. Reconnect in the device panel.")
             if self.hardware and not self.hardware.ready and action not in ("stop", "measure", "config"):
                 raise ValueError("Complete hardware centering before measuring or starting motion.")
             expected = data.get("expected_controls")
@@ -417,6 +512,7 @@ class Playback:
                 if ("generation" in data and
                         generation(data["generation"]) < max(self.barrier, self.generation)):
                     raise ValueError("This stop has been superseded")
+                self.cancel_connection()
                 self.barrier = self.generation = self._next_generation()
                 if self.hardware and self.hardware.centering:
                     try:
@@ -540,6 +636,12 @@ class Playback:
                 self.first_frame_at = time.time()
 
 
+def installed_session():
+    """Give single-user launchers a stable identity across short-lived calls."""
+    package = os.path.normcase(str(Path(__file__).resolve().parents[1]))
+    return "panel-" + hashlib.sha256(package.encode()).hexdigest()[:24]
+
+
 def session_dir(session):
     if not session or len(session) > 256:
         raise ValueError("Invalid session ID")
@@ -573,8 +675,18 @@ def launch_lock(path):
 
 
 class PreviewHandler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 15
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB), **kwargs)
+
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # Reloading or closing a tab may drop a polling socket mid-request.
+            pass
 
     def log_message(self, *args):
         pass
@@ -585,6 +697,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -594,8 +708,21 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             return False
         return True
 
-    def do_GET(self):
+    def valid_read(self):
         if not self.valid_host():
+            return False
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or lengths not in ([], ["0"]):
+            self.send_error(400, "Preview reads must not include a request body")
+            return False
+        return True
+
+    def do_HEAD(self):
+        if self.valid_read():
+            super().do_HEAD()
+
+    def do_GET(self):
+        if not self.valid_read():
             return
         location = urlsplit(self.path)
         path = location.path
@@ -604,10 +731,19 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             self.send_json(self.server.playback.state(include_tracks=detailed))
         elif path == "/api/ping":
             self.send_json({"session": self.server.playback.session, "version": HOST_VERSION})
+        elif path == "/api/ports":
+            try:
+                inventory = serial_ports()
+            except (ValueError, OSError) as exc:
+                self.send_json({"error": str(exc)}, 503)
+            else:
+                self.send_json(inventory)
         else:
             super().do_GET()
 
     def do_POST(self):
+        # A rejected command can leave its body unread. Only reuse read sockets.
+        self.close_connection = True
         if not self.valid_host():
             return
         api = urlsplit(self.path).path
@@ -622,12 +758,15 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             return
         closing = action == "close" and trusted
         try:
-            size = int(self.headers.get("Content-Length", "-1"))
+            lengths = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+                raise ValueError("Invalid request size")
+            size = int(lengths[0])
             if not 0 <= size <= MAX_COMMAND_BYTES:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(size))
             if closing:
-                self.server.playback.close_hardware()
+                self.server.playback.shutdown_hardware()
                 result = {"active": False}
             else:
                 result = self.server.playback.command(action, payload)
@@ -656,20 +795,22 @@ def serve(session, descriptor, hardware=None):
 
     def animate():
         while not halt.wait(FRAME_S):
-            try:
-                server.playback.tick(time.monotonic())
-            except Exception as exc:
-                if not sink:
-                    raise
-                server.playback.close_hardware(error=exc)
-                return
+            with server.playback.lock:
+                try:
+                    server.playback.tick(time.monotonic())
+                except Exception as exc:
+                    if not server.playback.hardware:
+                        raise
+                    server.playback.close_hardware(error=exc)
     try:
-        settings = descriptor.with_name(
-            "hardware-measurement.json" if hardware else "measurement.json")
+        settings = descriptor.with_name("measurement.json")
+        hardware_settings = descriptor.with_name("hardware-measurement.json")
         if hardware:
-            limits = Measurement(settings).limits if settings.is_file() else None
+            limits = Measurement(hardware_settings).limits if hardware_settings.is_file() else None
             sink = HardwareSink.open(**hardware, limits=limits)
-        server.playback = Playback(session, settings, sink)
+        server.playback = Playback(
+            session, settings, sink, hardware_settings=hardware_settings,
+        )
         if handoff:
             server.playback.restore_idle(handoff["snapshot"])
         meta = dict(url=server.origin, key=server.key, session=session)
@@ -684,7 +825,10 @@ def serve(session, descriptor, hardware=None):
         if worker:
             worker.join()
         try:
-            if sink:
+            if hasattr(server, "playback"):
+                server.playback.shutdown_hardware()
+                server.playback.connection_done.wait()
+            elif sink:
                 sink.close()
         finally:
             server.server_close()
@@ -704,10 +848,16 @@ def request(meta, action="state", data=None):
     req = Request(meta["url"]+"/api/"+action, headers=headers,
                   data=None if data is None else json.dumps(data).encode())
     try:
-        with urlopen(req, timeout=2) as reply:
+        # A new USB connection may need the full D1 and D2 query windows.
+        with urlopen(req, timeout=12 if action == "connection" else 2) as reply:
             result = json.load(reply)
     except HTTPError as exc:
-        raise ValueError(exc.read().decode(errors="replace")[:400]) from exc
+        message = exc.read().decode(errors="replace")
+        try:
+            message = json.loads(message)["error"]
+        except (TypeError, KeyError, ValueError):
+            pass
+        raise ValueError(str(message)[:400]) from exc
     result["url"] = meta["url"] + "/"
     return result
 
@@ -731,11 +881,18 @@ def start(session, path, hardware=None):
         meta = running(descriptor, session)
         env = os.environ.copy()
         if meta:
+            meta["reused"] = True
             snapshot = request(meta)
             existing_hardware = snapshot.get("target") == "hardware"
-            if hardware and not existing_hardware:
-                raise ValueError("Close the current simulator before connecting hardware, "
-                                 "or start a new conversation.")
+            if hardware and not snapshot.get("device_connected", existing_hardware):
+                if hardware["confirmed_center"]:
+                    raise ValueError("Use the open preview to connect and center the device, "
+                                     "or close it before using --centered on initial startup.")
+                if snapshot.get("host_version", 0) >= HOST_VERSION:
+                    connect_preview(meta, hardware["port"], hardware["mm_total"])
+                    return meta
+                raise ValueError("This older preview cannot connect in place. "
+                                 "Close it and start Motion Lab again.")
             if existing_hardware:
                 if hardware:
                     port = hardware["port"]
@@ -745,9 +902,10 @@ def start(session, path, hardware=None):
                     if mm_total is not None and mm_total != snapshot.get("mm_total"):
                         raise ValueError("Close the current hardware connection before changing travel.")
                 return meta
-            if request(meta, "ping").get("version", 1) >= HOST_VERSION:
+            if snapshot.get("host_version", 1) >= HOST_VERSION:
                 return meta
-            if snapshot["phase"] == "playing" or snapshot.get("measurement", {}).get("active"):
+            if (snapshot["phase"] == "playing" or snapshot.get("measurement", {}).get("active")
+                    or snapshot.get("device_connecting")):
                 return meta
             env["OSR_LAB_IDLE_HANDOFF"] = json.dumps({
                 "port": urlsplit(meta["url"]).port, "snapshot": snapshot,
@@ -770,8 +928,6 @@ def start(session, path, hardware=None):
             cmd.extend(["--hardware", "--port", port, "--mm-total", str(mm_total)])
             if hardware["confirmed_center"]:
                 cmd.append("--centered")
-            if hardware["bridge_path"] is not None:
-                cmd.extend(["--bridge-path", str(hardware["bridge_path"])])
         log = path / "preview.log"
         with log.open("w", encoding="utf-8") as output:
             host = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=output,
@@ -794,19 +950,63 @@ def start(session, path, hardware=None):
         raise ValueError(f"Preview did not start. Details in {log}")
 
 
+def connect_preview(meta, port, travel):
+    current = request(meta)
+    if current.get("device_connected"):
+        same = port.casefold() == current["port"].casefold()
+        if port.casefold() == "auto" and current["port"].casefold() != "sim":
+            same = True
+        if same and (travel is None or travel == current["mm_total"]):
+            return dict(current, reused=True)
+        raise ValueError("Disconnect the current device before changing port or travel.")
+    if travel is None:
+        if port.casefold() != "sim":
+            raise ValueError("Measure full L0 travel before connecting hardware.")
+        travel = 50.0
+    return request(meta, "connection", dict(action="connect", port=port, mm_total=travel))
+
+
+def probe_session(meta, port):
+    if meta:
+        current = request(meta)
+        if current.get("device_connecting"):
+            raise ValueError("A connection is already being checked.")
+        if current.get("device_connected"):
+            if port.casefold() not in ("auto", current["port"].casefold()):
+                raise ValueError("This preview is already connected to a different device.")
+            return dict(port=current["port"], firmware=current["firmware"],
+                        device_ranges=current["device_ranges"], device_connected=True,
+                        source="session", url=current["url"])
+    return probe_device(port)
+
+
+def open_panel(url):
+    """Report whether the OS accepted the request. Keep the URL on failure."""
+    try:
+        return bool(webbrowser.open(url))
+    except (OSError, webbrowser.Error):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--session", required=True)
+    parser.add_argument("--session", default=installed_session(),
+                        help="Stable chat ID. Defaults to one panel for this installation.")
     actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
-               "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve")
+               "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve",
+               "ports", "probe", "connect", "disconnect")
     parser.add_argument("action", choices=actions)
     parser.add_argument("payload", nargs="?", default="{}")
-    parser.add_argument("--open", action="store_true", dest="open_browser")
+    browser = parser.add_mutually_exclusive_group()
+    browser.add_argument("--open", action="store_true", dest="open_browser",
+                         help="Open the panel in the default browser (default for start).")
+    browser.add_argument("--no-open", action="store_false", dest="open_browser",
+                         help="Return the panel URL without launching a browser.")
+    parser.set_defaults(open_browser=None)
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--port")
     parser.add_argument("--mm-total", type=float)
     parser.add_argument("--centered", action="store_true")
-    parser.add_argument("--bridge-path", type=Path)
     args = parser.parse_args()
     hardware = None
     if args.hardware:
@@ -814,12 +1014,16 @@ def main():
             parser.error("--hardware can only be used to start a preview.")
         port = args.port if args.port is not None else "auto"
         hardware = dict(port=port, mm_total=args.mm_total,
-                        confirmed_center=args.centered, bridge_path=args.bridge_path)
+                        confirmed_center=args.centered)
         if args.action == "serve" and port.casefold() == "sim" and hardware["mm_total"] is None:
             hardware["mm_total"] = 50.0
-    elif (args.port is not None or args.mm_total is not None or args.centered
-          or args.bridge_path is not None):
-        parser.error("Hardware connection options require --hardware.")
+    elif (args.port is not None and args.action not in ("probe", "connect")
+          or args.mm_total is not None and args.action != "connect"
+          or args.centered):
+        parser.error("Invalid connection options for this action.")
+    if args.action == "ports":
+        print(json.dumps(serial_ports()), flush=True)
+        return
     path = session_dir(args.session)
     descriptor = path / "preview.json"
     if args.action == "serve":
@@ -827,16 +1031,28 @@ def main():
         return
     meta = (start(args.session, path, hardware) if args.action == "start"
             else running(descriptor, args.session))
-    if not meta:
+    if args.action == "probe":
+        result = probe_session(meta, args.port if args.port is not None else "auto")
+    elif not meta:
         if args.action not in ("status", "close", "stop"):
             raise ValueError("Start the motion lab in this conversation first.")
         result = {"active": False}
     elif args.action in ("start", "status"):
         result = request(meta, "state?tracks=1")
+    elif args.action == "connect":
+        port = args.port if args.port is not None else "auto"
+        result = connect_preview(meta, port, args.mm_total)
+    elif args.action == "disconnect":
+        result = request(meta, "connection", {"action": "disconnect"})
     else:
         result = request(meta, args.action, json.loads(args.payload))
-    if args.open_browser and meta:
-        webbrowser.open(meta["url"]+"/")
+    if args.action == "start":
+        result["reused"] = meta.get("reused", False)
+    launch = args.open_browser
+    if launch is None:
+        launch = args.action == "start" and not result["reused"]
+    if launch and meta and args.action != "close":
+        result["browser_opened"] = open_panel(meta["url"] + "/")
     print(json.dumps(result), flush=True)
 
 

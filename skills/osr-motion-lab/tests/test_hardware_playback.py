@@ -1,25 +1,37 @@
 """Exercise the same preview host through its serial sink using only SIM."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, redirect_stdout
+from http.client import HTTPConnection
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 from hardware import HardwareSink
-from lab import Playback, session_dir
+from lab import Playback, main, read_descriptor, request, serve, session_dir
 
 
 class HardwarePlaybackTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}))
+        self.driver = self.enterContext(patch("hardware.serial"))
+        self.catalog = self.enterContext(patch("hardware.list_ports")).comports
+        self.catalog.return_value = []
         self.now = 1.0
 
     def player(self, ready=True):
@@ -123,17 +135,240 @@ class HardwarePlaybackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             player.command("demo", {})
 
+    def start_browser_preview(self, session):
+        descriptor = self.root / "preview.json"
+        host = Thread(target=serve, args=(session, descriptor), daemon=True)
+        host.start()
+
+        def close():
+            meta = read_descriptor(descriptor)
+            if host.is_alive() and meta:
+                request(meta, "close", {})
+            host.join(timeout=5)
+            self.assertFalse(host.is_alive())
+
+        self.addCleanup(close)
+        for _ in range(100):
+            meta = read_descriptor(descriptor)
+            if meta is not None:
+                break
+            time.sleep(.025)
+        self.assertIsNotNone(meta)
+        return meta, descriptor
+
+    def test_browser_polls_share_a_socket_and_requests_with_bodies_close(self):
+        meta, _ = self.start_browser_preview("browser-poll-test")
+        address = urlsplit(meta["url"])
+        with closing(HTTPConnection(address.hostname, address.port, timeout=5)) as client:
+            client.connect()
+            poll_socket = client.sock
+            for _ in range(10):
+                client.request("GET", "/api/state")
+                reply = client.getresponse()
+                self.assertEqual((reply.version, reply.status), (11, 200))
+                self.assertEqual(json.load(reply)["target"], "simulator")
+                self.assertIs(client.sock, poll_socket)
+
+            client.request("HEAD", "/index.html")
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.read(), b"")
+            self.assertIs(client.sock, poll_socket)
+
+            for method in ("GET", "HEAD"):
+                with self.subTest(method=method):
+                    client.request(method, "/api/state", body=b"unexpected")
+                    reply = client.getresponse()
+                    self.assertEqual(reply.status, 400)
+                    self.assertEqual(reply.getheader("Connection"), "close")
+                    reply.read()
+                    self.assertIsNone(client.sock)
+
+            headers = {"Origin": meta["url"], "Content-Type": "application/json"}
+            client.request("POST", "/api/config", headers={**headers, "Content-Length": "invalid"})
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 400)
+            self.assertEqual(reply.getheader("Connection"), "close")
+            reply.read()
+            self.assertIsNone(client.sock)
+
+            client.request("POST", "/api/config", headers=headers, body=b'{"mode":"free"}')
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.getheader("Connection"), "close")
+            self.assertEqual(json.load(reply)["mode"], "free")
+            self.assertIsNone(client.sock)
+
+    def test_browser_switches_device_in_the_same_preview(self):
+        meta, descriptor = self.start_browser_preview("browser-test")
+        origin = meta["url"]
+
+        def browser(action, payload=None, source=origin):
+            message = Request(origin + "/api/" + action,
+                              headers={"Content-Type": "application/json", "Origin": source},
+                              data=None if payload is None else json.dumps(payload).encode())
+            with urlopen(message, timeout=5) as reply:
+                return json.load(reply)
+
+        self.catalog.return_value = [
+            SimpleNamespace(device="COM42", description="USB Serial"),
+            SimpleNamespace(device="COM43", description="Bluetooth"),
+        ]
+        inventory = browser("ports")
+        self.assertEqual(inventory, {"serial_available": True, "auto_port": "COM42", "ports": [
+            {"device": "COM42", "description": "USB Serial", "likely": True},
+            {"device": "COM43", "description": "Bluetooth", "likely": False},
+        ]})
+
+        browser("config", {"mode": "free", "l0_only": True})
+        browser("thinking", {"enabled": True})
+        browser("measure", {"action": "enter"})
+        browser("measure", {"action": "limits", "axis": "L0", "low": 1000, "high": 9000})
+        browser("measure", {"action": "exit"})
+        software = browser("demo", {})
+
+        options = {"action": "connect", "port": "SIM", "mm_total": 50}
+        with self.assertRaises(HTTPError) as rejected:
+            browser("connection", options, "http://localhost:8765")
+        self.assertEqual(rejected.exception.code, 403)
+        rejected.exception.close()
+        self.assertEqual(browser("state")["target"], "simulator")
+
+        link = self.driver.Serial.return_value
+        link.open.side_effect = OSError("could not open port 'COM42': PermissionError(13)")
+        with self.assertRaises(HTTPError) as busy:
+            browser("connection", dict(options, port="auto"))
+        with closing(busy.exception) as error:
+            self.assertEqual(error.code, 400)
+            self.assertEqual(json.load(error)["error"],
+                             "Serial port COM42 is busy or access was denied.")
+        link.close.assert_called_once_with()
+        link.write.assert_not_called()
+        retry = browser("state")
+        self.assertFalse(retry["device_connecting"])
+        self.assertEqual(retry["target"], "simulator")
+        self.assertEqual(retry["control_revision"], software["control_revision"])
+
+        connected = browser("connection", options)
+        self.assertEqual(connected["target"], "hardware")
+        self.assertEqual(connected["port"], "SIM")
+        self.assertEqual(connected["mm_total"], 50)
+        self.assertTrue(connected["device_connected"])
+        self.assertFalse(connected["device_ready"])
+        self.assertFalse(connected["device_centering"])
+        self.assertTrue(connected["measurement"]["active"])
+        self.assertEqual(connected["measurement"]["limits"]["L0"], [0, 9999])
+        self.assertEqual(connected["tcode"], "")
+        self.assertGreater(connected["control_revision"], software["control_revision"])
+        with self.assertRaises(HTTPError) as blocked:
+            browser("demo", {})
+        self.assertEqual(blocked.exception.code, 400)
+        blocked.exception.close()
+
+        result = browser("connection", {"action": "disconnect"})
+        self.assertEqual(read_descriptor(descriptor), meta)
+        self.assertEqual(result["target"], "simulator")
+        self.assertFalse(result["device_connected"])
+        self.assertFalse(result["measurement"]["active"])
+        self.assertFalse(result["cycling"])
+        self.assertEqual(result["phase"], "stopped")
+        self.assertEqual(result["measurement"]["limits"]["L0"], [1000, 9000])
+        self.assertEqual(result["mode"], "free")
+        self.assertTrue(result["l0_only"])
+        self.assertTrue(result["thinking"])
+        with self.assertRaises(HTTPError) as stale:
+            browser("demo", {"expected_controls": software["control_revision"]})
+        self.assertEqual(stale.exception.code, 400)
+        stale.exception.close()
+
+    def test_stop_cancels_pending_handshake_and_releases_late_sink(self):
+        player = Playback("connection-race", self.root / "measurement.json",
+                          hardware_settings=self.root / "hardware-measurement.json")
+        sink = HardwareSink.open("SIM", 50)
+        self.addCleanup(sink.close)
+        opening, release = Event(), Event()
+
+        def slow_open(*args, **kwargs):
+            opening.set()
+            self.assertTrue(release.wait(timeout=5), "The test never released the serial handshake")
+            return sink
+
+        options = {"action": "connect", "port": "SIM", "mm_total": 50}
+        with patch.object(HardwareSink, "open", side_effect=slow_open):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                connecting = pool.submit(player.command, "connection", options)
+                try:
+                    self.assertTrue(opening.wait(timeout=2))
+                    self.assertTrue(pool.submit(player.state).result(timeout=2)["device_connecting"])
+                    stopped = pool.submit(player.command, "stop", {}).result(timeout=2)
+                    self.assertEqual(stopped["phase"], "stopped")
+                finally:
+                    release.set()
+                try:
+                    connecting.result(timeout=3)
+                except ValueError:
+                    pass
+        self.assertFalse(sink.active)
+        self.assertFalse(sink.link.frames)
+        state = player.state()
+        self.assertFalse(state["device_connecting"])
+        self.assertEqual(state["target"], "simulator")
+        self.assertFalse(state["device_connected"])
+        self.assertEqual(state["phase"], "stopped")
+
+    def test_cli_lists_ports_without_starting_preview(self):
+        session = "isolated-inventory-test"
+        self.catalog.return_value = [SimpleNamespace(device="COM42", description="USB Serial")]
+        inventory = {"serial_available": True, "auto_port": "COM42", "ports": [
+            {"device": "COM42", "description": "USB Serial", "likely": True},
+        ]}
+        output = StringIO()
+        with patch.object(sys, "argv", ["lab.py", "--session", session, "ports"]), \
+                redirect_stdout(output):
+            main()
+        self.catalog.assert_called_once_with()
+        self.driver.Serial.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue()), inventory)
+        self.assertFalse((session_dir(session) / "preview.json").exists())
+
+    def test_cli_start_opens_panel_by_default_and_preserves_url_on_failure(self):
+        address = "http://127.0.0.1:12345"
+        args = ["lab.py", "--session", "isolated-open-test", "start", "--hardware", "--port", "SIM"]
+        for flags, expected in (([], True), (["--open"], False), (["--no-open"], None)):
+            with self.subTest(flags=flags):
+                output = StringIO()
+                with (patch.object(sys, "argv", args + flags),
+                      patch("lab.start", return_value={"url": address}),
+                      patch("lab.request", return_value={"url": address + "/"}),
+                      patch("lab.webbrowser.open", return_value=True) as launch,
+                      redirect_stdout(output)):
+                    if expected is False:
+                        launch.side_effect = OSError("No browser")
+                    main()
+                snapshot = json.loads(output.getvalue())
+                self.assertEqual(snapshot["url"], address + "/")
+                if expected is None:
+                    launch.assert_not_called()
+                    self.assertNotIn("browser_opened", snapshot)
+                else:
+                    launch.assert_called_once_with(address + "/")
+                    self.assertIs(snapshot["browser_opened"], expected)
+
     def test_cli_reuses_target_and_keeps_calibrations_separate(self):
         session = "isolated-cli-test"
 
         def command(*args, okay=True):
+            if args[0] == "start":
+                args = (*args, "--no-open")
+            # Exercise the standalone CLI without site packages or PYTHONPATH.
             result = subprocess.run(
-                [sys.executable, "-B", str(SRC / "lab.py"), "--session", session, *args],
+                [sys.executable, "-B", "-E", "-S", str(SRC / "lab.py"), "--session", session, *args],
                 capture_output=True, text=True, timeout=20,
             )
             if not okay:
                 self.assertNotEqual(result.returncode, 0)
                 return result.stderr
+            self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
         def close():
@@ -154,6 +389,15 @@ class HardwarePlaybackTest(unittest.TestCase):
             self.fail("The isolated preview did not release its descriptor.")
 
         self.addCleanup(close)
+        self.assertEqual(command("ports"), {"serial_available": False,
+                                            "ports": [], "auto_port": None})
+        self.assertIn("requires pyserial", command("probe", okay=False))
+        check = command("probe", "--port", "SIM")
+        self.assertEqual(check["source"], "probe")
+        self.assertEqual(check["port"], "SIM")
+        self.assertFalse(check["device_connected"])
+        self.assertEqual(len(check["device_ranges"]), 6)
+        self.assertFalse(command("status")["active"])
         live = command("start", "--hardware", "--port", "SIM", "--centered")
         self.assertEqual(live["target"], "hardware")
         self.assertTrue(live["device_ready"])
@@ -171,8 +415,36 @@ class HardwarePlaybackTest(unittest.TestCase):
         simulation = command("start")
         self.assertEqual(simulation["target"], "simulator")
         self.assertEqual(simulation["measurement"]["limits"]["L1"], [0, 9999])
-        self.assertIn("Close the current simulator",
-                      command("start", "--hardware", "--port", "SIM", okay=False))
+        self.assertIn("--centered",
+                      command("start", "--hardware", "--port", "SIM", "--centered", okay=False))
+        self.assertEqual(command("status")["target"], "simulator")
+        attached = command("start", "--hardware", "--port", "SIM")
+        self.assertEqual(attached["url"], simulation["url"])
+        self.assertEqual(attached["target"], "hardware")
+        self.assertTrue(attached["device_connected"])
+        self.assertFalse(attached["device_ready"])
+        self.assertTrue(attached["measurement"]["active"])
+        self.assertEqual(attached["measurement"]["limits"]["L1"], [2000, 8000])
+        self.assertEqual(attached["frames"], 0)
+        cached = command("probe")
+        self.assertEqual(cached["source"], "session")
+        self.assertTrue(cached["device_connected"])
+        for key in ("url", "port", "firmware", "device_ranges"):
+            self.assertEqual(cached[key], attached[key])
+        self.assertIn("different device", command("probe", "--port", "OTHER", okay=False))
+        released = command("disconnect")
+        self.assertEqual(released["url"], simulation["url"])
+        self.assertEqual(released["target"], "simulator")
+        self.assertFalse(released["device_connected"])
+        self.assertEqual(released["measurement"]["limits"]["L1"], [0, 9999])
+        self.assertIn("Measure full L0 travel", command("connect", okay=False))
+        reconnected = command("connect", "--port", "SIM", "--mm-total", "65")
+        self.assertEqual(reconnected["url"], simulation["url"])
+        self.assertEqual(reconnected["mm_total"], 65)
+        self.assertTrue(reconnected["device_connected"])
+        self.assertFalse(reconnected["device_ready"])
+        self.assertEqual(reconnected["frames"], 0)
+        self.assertEqual(command("disconnect")["target"], "simulator")
         self.assertEqual(command("status")["url"], simulation["url"])
 
 

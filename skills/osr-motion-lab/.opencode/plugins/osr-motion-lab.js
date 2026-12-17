@@ -10,7 +10,11 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
-const hostVersion = 7;
+const hostVersion = 11;
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.0" : "旧版预览";
+const targetLabel = state => state.target !== "hardware" ? "模拟器 · 未连接真机"
+  : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
+    ? " 已连接 · 待校准" : state.measurement?.active ? " 手动测量中" : " 已就绪");
 export function parseStartOptions(tokens) {
   const config = {}, launch = [];
   let hardware = false, demo = false;
@@ -208,12 +212,6 @@ export default {
       chat.previewURL = state.active ? state.url : null;
       return state;
     }
-    async function liveInChat(id) {
-      const paths = ["osr-love-bridge-v4", "osr-love-bridge-v3"].map((name, index) =>
-        join(root, "..", name, "src", "osr_bridge_v" + (4 - index) + ".py")).filter(existsSync);
-      const states = await Promise.all(paths.map(path => runPython(python, path, id, ["--status"])));
-      return states.some(state => state.active);
-    }
     function cancel(chat) {
       if (!chat) return;
       chat.job?.abort();
@@ -409,11 +407,14 @@ export default {
       const profile = state.phase === "playing" ? state.current_segment?.l0 : null;
       const legSeconds = (hz, fraction = 1) => typeof hz === "number" && hz > 0 ? Number((0.5 * fraction / hz).toFixed(4)) : null;
       const manual = state.measurement?.active;
-      const unavailable = state.target === "hardware" && !state.device_connected;
+      const unavailable = state.device_connecting || (state.target === "hardware" &&
+        (!state.device_connected || state.device_ready === false));
       const snapshot = {
         mode: state.mode, allowed_axes: state.l0_only ? ["L0"] : ["L0", "L1", "L2", "R0", "R1", "R2"],
         target: state.target || "simulator",
-        ...(state.target === "hardware" ? {device_connected: state.device_connected, port: state.port} : {}),
+        device_connecting: Boolean(state.device_connecting),
+        ...(state.target === "hardware" ? {device_connected: state.device_connected,
+          device_ready: state.device_ready, port: state.port} : {}),
         playback: state.phase, measurement: manual
           ? {manual: true, automatic_playback_paused: true, axis: state.measurement.axis, position: state.positions[state.measurement.axis]}
           : {manual: false},
@@ -430,6 +431,7 @@ export default {
       };
       chat.mode = state.mode;
       chat.manual = Boolean(manual || unavailable);
+      chat.unavailable = Boolean(unavailable);
       chat.controls = state.control_revision;
       snapshot.modules = state.current_segment || null;
       snapshot.current_base_radii = state.current_radii || null;
@@ -443,8 +445,8 @@ export default {
       if (chat.latest !== turnID) return;
       if (!state.active) { await forget(chat); return; }
       if (state.host_version < hostVersion) {
-        const migrated = await invoke(chat.id, "start");
-        if (migrated.host_version < 6) throw new Error("旧版预览正播放或测量。结束后输入 /osr-motion-lab 可切到 V11。");
+        const migrated = await runPython(python, join(root, "src", "lab.py"), chat.id, ["start", "--no-open"]);
+        if (migrated.host_version < 6) throw new Error("旧版预览正播放或测量。结束后输入 /osr-motion-lab 可更新。");
         chat.previewURL = migrated.url;
         Object.assign(state, migrated);
       }
@@ -471,7 +473,8 @@ export default {
       // Include the simulator contract alongside the configured agent's instructions.
       const system = body.messages?.find(message => message.role === "system");
       const activeMode = modePolicy[chat.mode];
-      const contract = [decisionGuide, activeMode, chat.manual &&
+      const contract = [decisionGuide, activeMode, chat.unavailable ?
+        "The device is not ready. Use the reported connection and calibration state. Keep automatic playback paused." : chat.manual &&
         "Manual measurement is active. Answer the user in this mode and keep automatic playback paused."].filter(Boolean).join("\n");
       if (system && typeof system.content === "string") system.content += "\n\n" + contract;
       else if (system && Array.isArray(system.content)) system.content.push({type: "text", text: contract});
@@ -599,7 +602,7 @@ export default {
           if (["partial", "independent"].includes(decision.choice) && decision.instruction) details.push("采用意图 " + decision.instruction);
         }
         if (chat?.error) details.push(chat.error);
-        await tell("动作模拟器状态", [current.host_version >= 6 ? "V11" : "旧版预览", current.target === "hardware" ? "真机 " + current.port + (current.device_connected ? " 已连接" : " 已断开") : "模拟器", current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "全部模块",
+        await tell("动作模拟器状态", [panelVersion(current), targetLabel(current), current.mode === "free" ? "自由选择" : "跟随语义", current.l0_only ? "仅 L0" : "六轴",
           current.measurement?.active ? "手动测量中" : current.cycling ? "各模块循环中" : current.phase,
           ...details, current.url].filter(Boolean).join(" · "));
         return;
@@ -611,17 +614,12 @@ export default {
         return;
       }
       const options = parseStartOptions(tokens);
-      if (await liveInChat(id)) throw new Error("当前聊天连接着设备。请在新的 OpenCode 聊天中输入 /osr-motion-lab 打开模拟器。");
       let state = current;
       if (!current.active || current.host_version < hostVersion || options.hardware || !tokens.length) {
-        const launch = [...options.launch];
-        if (options.hardware) {
-          const bridge = join(root, "..", "osr-love-bridge-v4", "src", "osr_bridge_v4.py");
-          if (existsSync(bridge)) launch.push("--bridge-path", bridge);
-        }
-        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open", ...launch]);
+        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open", ...options.launch]);
       }
-      if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab，即可沿用当前窗口切到 V11。");
+      if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab 更新。");
+      const needsLink = state.browser_opened === false;
       if (!chats.has(id) || !current.active) {
         cancel(chat);
         const previous = transcript(await ctx.session.context({ sessionID: id }));
@@ -644,13 +642,16 @@ export default {
         if (Object.keys(config).length) state = await invoke(id, "config", config);
         if (demo) state = await invoke(id, "demo");
       }
-      await tell(state.target === "hardware" ? "六轴真机及预览已连接" : "动作模拟器已连接", [
-        "V11", state.target === "hardware" ? "真机 " + state.port : "模拟器",
-        state.mode === "free" ? "自由选择" : "跟随语义", state.l0_only ? "仅 L0" : "全部模块",
-        state.url, "可在此聊天直接发送下一句话。",
+      await tell("OSR 六轴控制面板", [
+        panelVersion(state), targetLabel(state),
+        state.mode === "free" ? "自由选择" : "跟随语义", state.l0_only ? "仅 L0" : "六轴",
+        needsLink ? "浏览器未自动打开，请点击链接" : "", state.url,
+        state.target !== "hardware" ? "可在 OSR 设备面板连接真机。" :
+          !state.device_connected ? "请在面板重新连接设备。" :
+          state.measurement?.active ? "请在面板确认回中并完成校准。" : "可在此聊天直接发送下一句话。",
       ].filter(Boolean).join(" · "));
     }
-    await ctx.command.transform(editor => editor.add({ name: commandName, description: "打开六轴动作模拟器", async execute(input) {
+    await ctx.command.transform(editor => editor.add({ name: commandName, description: "打开 OSR 六轴控制面板，模拟或连接真机", async execute(input) {
       const id = input.sessionID;
       const pending = Promise.resolve(commands.get(id)).catch(() => {}).then(() => execute(input));
       commands.set(id, pending);

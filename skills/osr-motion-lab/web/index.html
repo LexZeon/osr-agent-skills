@@ -3,31 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title data-i18n="page.title">Six-axis motion preview</title>
-  <link rel="stylesheet" href="./app.css?v=11-thinking1">
-  <script defer src="./ui-strings.js?v=11-thinking1"></script>
-  <script defer src="./runtime-strings.js?v=11-thinking1"></script>
-  <script defer src="./locale.js?v=11-i18n1"></script>
+  <title data-i18n="page.title">OSR Motion Lab</title>
+  <link rel="stylesheet" href="./app.css?v=0.12.0">
+  <script defer src="./ui-strings.js?v=0.12.0"></script>
+  <script defer src="./runtime-strings.js?v=0.12.0"></script>
+  <script defer src="./locale.js?v=0.12.0"></script>
   <script defer src="./vendor/osr-emulator.js"></script>
-  <script defer src="./app.js?v=11-thinking1"></script>
+  <script defer src="./app.js?v=0.12.0"></script>
 </head>
 <body>
-  <main>
+  <main class="motion-page">
     <header class="page-heading">
-      <h1 data-i18n="page.title">Six-axis motion preview</h1>
+      <h1 data-i18n="page.title">OSR Motion Lab</h1>
       <div class="heading-actions">
         <select id="language-select" class="language-select" data-i18n-aria="nav.language" aria-label="Interface language">
           <option value="en" lang="en">English</option>
           <option value="zh" lang="zh-CN">中文</option>
         </select>
         <a class="help-link" href="./help.html" target="_blank" rel="noopener" data-i18n="nav.help">Help</a>
-        <div class="status" role="status"><span class="dot"></span><span id="status" data-i18n="state.connecting">Connecting…</span></div>
+      </div>
+      <div class="output-actions">
+        <div class="output-state" role="status">
+          <span id="output-scope"></span>
+          <div class="status"><span class="dot" aria-hidden="true"></span><span id="status" data-i18n="state.connecting">Connecting…</span></div>
+        </div>
+        <button class="stop-button" type="button" id="stop" disabled><span aria-hidden="true">■</span> <span data-i18n="playback.stop">Stop</span></button>
       </div>
     </header>
-    <aside id="hardware-notice" class="hardware-notice" hidden>
-      <strong id="hardware-status" role="status"></strong>
-      <span id="hardware-display-note" data-i18n="hardware.commanded">The preview shows command targets. Physical position feedback is unavailable.</span>
-    </aside>
     <div class="workspace">
       <section class="stage" aria-labelledby="stage-title">
         <div class="stage-head">
@@ -37,72 +39,131 @@
         <div id="viewport" role="group" data-i18n-aria="stage.description" aria-label="3D SR6 model. Drag to rotate and scroll to zoom."></div>
         <div class="stage-foot"><span id="view-hint" data-i18n="stage.hint">Drag to rotate · Scroll to zoom</span><span id="segment"></span></div>
       </section>
-      <section class="controls" aria-labelledby="controls-title">
-        <div class="control-head">
-          <h2 id="controls-title" data-i18n="controls.title">Preview controls</h2>
-          <button class="quiet" id="measure-exit" type="button" hidden data-i18n="measure.exit">Exit measurement</button>
-        </div>
-        <fieldset id="mode-controls" disabled>
-          <legend data-i18n="mode.label">How the agent chooses</legend>
-          <div class="mode-switch">
-            <label><input type="radio" name="mode" value="semantic"><span data-i18n="mode.semantic">Follow intent</span></label>
-            <label><input type="radio" name="mode" value="free"><span data-i18n="mode.free">Free choice</span></label>
+      <div class="control-column">
+        <section class="connection-panel" aria-labelledby="device-title">
+          <div class="connection-heading">
+            <h2 id="device-title" data-i18n="device.title">OSR device</h2>
+            <span class="connection-state" id="device-state" role="status"></span>
           </div>
-        </fieldset>
-        <label class="axis-switch"><span data-i18n="controls.l0Only">L0 only</span>
-          <input type="checkbox" id="only-l0" role="switch" disabled><i aria-hidden="true"></i>
-        </label>
-        <div class="thinking-setting">
-          <label class="axis-switch"><span data-i18n="controls.thinking">Model thinking</span>
-            <input type="checkbox" id="thinking" role="switch" aria-describedby="thinking-note" disabled><i aria-hidden="true"></i>
-          </label>
-          <p id="thinking-note" class="thinking-note" hidden></p>
-        </div>
-        <div class="playback">
-          <button type="button" id="demo" disabled><span aria-hidden="true">▶</span> <span data-i18n="playback.demo">Play demo</span></button>
-          <button type="button" id="stop" disabled><span aria-hidden="true">■</span> <span data-i18n="playback.stop">Stop</span></button>
-        </div>
-        <button class="measure-entry" id="measure-enter" type="button" aria-controls="manual-controls" disabled data-i18n="measure.enter">Enter measurement mode</button>
-        <div id="hardware-centering" class="hardware-centering" hidden>
-          <p id="hardware-centering-status" role="status"></p>
-          <button type="button" id="center-all" disabled data-i18n="hardware.centerAll">Center all axes</button>
-          <button type="button" id="centering-stop" hidden disabled data-i18n="hardware.stopCentering">Stop centering</button>
-        </div>
-        <fieldset id="manual-controls" hidden disabled>
-          <label class="measure-field" for="measure-axis"><span data-i18n="measure.axis">Axis to measure</span>
-            <select id="measure-axis">
-              <option value="L0" data-i18n="axis.option.L0">L0 · Vertical</option><option value="L1" data-i18n="axis.option.L1">L1 · Forward/back translation</option>
-              <option value="L2" data-i18n="axis.option.L2">L2 · Left/right translation</option><option value="R0" data-i18n="axis.option.R0">R0 · Twist</option>
-              <option value="R1" data-i18n="axis.option.R1">R1 · Left/right tilt</option><option value="R2" data-i18n="axis.option.R2">R2 · Forward/back tilt</option>
-            </select>
-          </label>
-          <div class="measure-field">
-            <label for="measure-range" data-i18n="measure.target">Target position</label>
-            <input id="measure-value" type="number" min="0" max="9999" step="1" value="5000" data-i18n-aria="measure.exactTarget" aria-label="Exact target position">
+          <div id="hardware-notice" class="hardware-notice" hidden>
+            <strong id="hardware-status" role="status"></strong>
+            <span id="hardware-display-note"></span>
           </div>
-          <input id="measure-range" type="range" min="0" max="9999" step="1" value="5000">
-          <div class="range-ends" aria-hidden="true"><span id="measure-min">0</span><span id="measure-max">9999</span></div>
-          <label class="live-send"><input id="measure-live" type="checkbox" checked><span data-i18n="measure.live">Send while dragging</span></label>
-          <div class="measure-buttons">
-            <button type="button" id="measure-send" data-i18n="measure.send">Send position</button>
-            <button type="button" id="measure-center" data-i18n="measure.center">Center axis</button>
-            <button type="button" id="measure-lower" data-i18n="measure.saveLower">Set lower limit</button>
-            <button type="button" id="measure-upper" data-i18n="measure.saveUpper">Set upper limit</button>
+          <form id="device-form">
+            <label for="device-port" data-i18n="device.port">Serial port</label>
+            <div class="device-port-row">
+              <select id="device-port" aria-describedby="device-ports-status" disabled>
+                <option value="auto" data-i18n="device.auto">Auto detect</option>
+              </select>
+              <button id="device-refresh" class="quiet" type="button" disabled data-i18n="device.refresh">Refresh</button>
+            </div>
+            <p id="device-ports-status" class="device-note" role="status"></p>
+            <label for="device-travel" data-i18n="device.travel">Measured L0 full travel</label>
+            <div class="device-travel-row">
+              <input id="device-travel" type="number" inputmode="decimal" step="any" required aria-describedby="device-travel-note" disabled>
+              <span aria-hidden="true">mm</span>
+            </div>
+            <p id="device-travel-note" class="device-note" data-i18n="device.travelNote">Enter the distance between the two L0 endpoints in millimeters.</p>
+            <button id="device-connect" type="submit" disabled data-i18n="device.connect">Connect OSR</button>
+          </form>
+          <div id="device-details" hidden>
+            <dl class="device-properties">
+              <dt data-i18n="device.firmware">Firmware</dt><dd id="device-firmware"></dd>
+              <dt data-i18n="device.baud">Baud rate</dt><dd>115200</dd>
+              <dt data-i18n="device.travel">Measured L0 full travel</dt><dd id="device-connected-travel"></dd>
+            </dl>
+            <div id="hardware-centering" class="hardware-centering" hidden>
+              <p id="hardware-centering-status" role="status"></p>
+              <button type="button" id="center-all" disabled data-i18n="hardware.centerAll">Center all axes</button>
+              <button type="button" id="centering-stop" hidden disabled data-i18n="hardware.stopCentering">Stop centering</button>
+            </div>
+            <details id="device-range-details" class="device-range-details" hidden>
+              <summary data-i18n="device.ranges">Device-reported axis ranges</summary>
+              <dl id="device-ranges" class="device-properties"></dl>
+            </details>
+            <button id="device-disconnect" class="quiet" type="button" data-i18n="device.disconnect">Disconnect</button>
           </div>
-          <p id="hardware-limits-note" class="thinking-note" hidden></p>
-          <p class="measure-note" id="measure-feedback" role="status"></p>
-        </fieldset>
-        <p class="error" id="error" role="alert" hidden></p>
+          <p id="device-update-note" class="device-note" data-i18n="device.hostOlder" hidden>Close and reopen this preview with the updated command to use device connection here.</p>
+          <p id="device-feedback" class="error" role="alert" hidden></p>
+        </section>
+        <section class="controls" aria-labelledby="controls-title">
+          <div class="control-head">
+            <h2 id="controls-title" data-i18n="controls.title">Preview controls</h2>
+          </div>
+          <fieldset id="mode-controls" disabled>
+            <legend data-i18n="mode.label">How the agent chooses</legend>
+            <div class="mode-switch">
+              <label><input type="radio" name="mode" value="semantic"><span data-i18n="mode.semantic">Follow intent</span></label>
+              <label><input type="radio" name="mode" value="free"><span data-i18n="mode.free">Free choice</span></label>
+            </div>
+          </fieldset>
+          <div class="control-options">
+            <label class="axis-switch"><span data-i18n="controls.l0Only">L0 only</span>
+              <input type="checkbox" id="only-l0" role="switch" disabled><i aria-hidden="true"></i>
+            </label>
+            <div class="thinking-setting">
+              <label class="axis-switch"><span data-i18n="controls.thinking">Model thinking</span>
+                <input type="checkbox" id="thinking" role="switch" aria-describedby="thinking-note" disabled><i aria-hidden="true"></i>
+              </label>
+              <p id="thinking-note" class="thinking-note" hidden></p>
+            </div>
+          </div>
+          <div class="playback">
+            <button type="button" id="demo" disabled><span aria-hidden="true">▶</span> <span data-i18n="playback.demo">Play demo</span></button>
+            <button class="measure-entry" id="measure-enter" type="button" aria-controls="manual-controls" disabled data-i18n="measure.enter">Enter measurement mode</button>
+          </div>
+          <fieldset id="manual-controls" hidden disabled>
+            <label class="measure-field" for="measure-axis"><span data-i18n="measure.axis">Axis to measure</span>
+              <select id="measure-axis">
+                <option value="L0" data-i18n="axis.option.L0">L0 · Vertical</option><option value="L1" data-i18n="axis.option.L1">L1 · Forward/back translation</option>
+                <option value="L2" data-i18n="axis.option.L2">L2 · Left/right translation</option><option value="R0" data-i18n="axis.option.R0">R0 · Twist</option>
+                <option value="R1" data-i18n="axis.option.R1">R1 · Left/right tilt</option><option value="R2" data-i18n="axis.option.R2">R2 · Forward/back tilt</option>
+              </select>
+            </label>
+            <div class="measure-field">
+              <label for="measure-range" data-i18n="measure.target">Target position</label>
+              <input id="measure-value" type="number" min="0" max="9999" step="1" value="5000" data-i18n-aria="measure.exactTarget" aria-label="Exact target position">
+            </div>
+            <input id="measure-range" type="range" min="0" max="9999" step="1" value="5000">
+            <div class="range-ends" aria-hidden="true"><span id="measure-min">0</span><span id="measure-max">9999</span></div>
+            <label class="live-send"><input id="measure-live" type="checkbox" checked><span data-i18n="measure.live">Send while dragging</span></label>
+            <div class="measure-buttons">
+              <button type="button" id="measure-send" data-i18n="measure.send">Send position</button>
+              <button type="button" id="measure-center" data-i18n="measure.center">Center axis</button>
+              <button type="button" id="measure-lower" data-i18n="measure.saveLower">Set lower limit</button>
+              <button type="button" id="measure-upper" data-i18n="measure.saveUpper">Set upper limit</button>
+            </div>
+            <p id="hardware-limits-note" class="thinking-note" hidden></p>
+            <p class="measure-note" id="measure-feedback" role="status"></p>
+          </fieldset>
+          <details class="limits-section" id="measure-limits" hidden>
+            <summary data-i18n="limits.title">Axis limits</summary>
+            <table>
+              <caption id="limits-caption" data-i18n="limits.caption">Saved simulator limits · Positions 0–9999</caption>
+              <thead><tr><th scope="col" data-i18n="limits.axis">Axis</th><th scope="col" data-i18n="limits.lower">Lower limit</th><th scope="col" data-i18n="limits.upper">Upper limit</th></tr></thead>
+              <tbody id="limit-list"></tbody>
+            </table>
+          </details>
+          <button class="measure-exit" id="measure-exit" type="button" hidden data-i18n="measure.exit">Exit measurement</button>
+          <p class="error" id="error" role="alert" hidden></p>
+        </section>
+      </div>
+      <section class="axis-monitor" aria-labelledby="axis-monitor-title">
+        <div class="monitor-heading">
+          <h2 id="axis-monitor-title" data-i18n="monitor.title">Output monitor</h2>
+          <span data-i18n="monitor.positions">Commanded positions</span>
+        </div>
+        <div id="axis-monitor" class="axis-grid"></div>
+        <details class="output-frame">
+          <summary data-i18n="monitor.frame">Latest TCode frame</summary>
+          <div class="frame-row">
+            <code id="output-code">—</code>
+            <button type="button" class="quiet" id="copy-frame" disabled data-i18n="monitor.copy">Copy</button>
+          </div>
+          <p id="copy-feedback" class="measure-note" role="status"></p>
+        </details>
       </section>
     </div>
-    <details class="limits-section" id="measure-limits" hidden>
-      <summary data-i18n="limits.title">Axis limits</summary>
-      <table>
-        <caption id="limits-caption" data-i18n="limits.caption">Saved simulator limits · Positions 0–9999</caption>
-        <thead><tr><th scope="col" data-i18n="limits.axis">Axis</th><th scope="col" data-i18n="limits.lower">Lower limit</th><th scope="col" data-i18n="limits.upper">Upper limit</th></tr></thead>
-        <tbody id="limit-list"></tbody>
-      </table>
-    </details>
     <section class="trace-section" aria-labelledby="trace-title">
       <div class="trace-heading"><h2 id="trace-title" data-i18n="trace.title">Motion traces</h2><span data-i18n="trace.window">Last 4 seconds · Commanded positions</span></div>
       <div id="traces" class="traces"></div>

@@ -9,14 +9,19 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Mapping
-import importlib.util
+import errno
 import math
 import os
-from pathlib import Path
 import re
-import sys
 import time
 from types import MappingProxyType
+
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:
+    # The browser preview and SIM work without the optional hardware driver.
+    serial = list_ports = None
 
 from motion import AXES, LIMIT, _coupling_gains
 
@@ -59,39 +64,104 @@ def _clamp(value, bounds):
     return min(bounds[1], max(bounds[0], value))
 
 
-def _transport(bridge_path=None):
-    """Reuse the existing serial inventory and D1 version validation."""
-    if bridge_path is None:
-        package = os.environ.get("OSR_V4_LIVE_PACKAGE")
-        root = (Path(package) if package else
-                Path(__file__).resolve().parents[2] / "osr-love-bridge-v4")
-        bridge_path = root / "src" / "osr_bridge_v4.py"
-    path = Path(bridge_path).resolve()
-    if not path.is_file():
-        raise ValueError("Cannot locate the compatible serial transport.")
-    spec = importlib.util.spec_from_file_location("_osr_v4_transport", path)
-    module = importlib.util.module_from_spec(spec)
-    # The transport defines dataclasses. The loader must register the module
-    # before executing it so annotation resolution works on current Python.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+def _port_kind(info):
+    fields = ("description", "product", "interface", "manufacturer", "hwid", "device")
+    label = " ".join(str(getattr(info, field, "") or "") for field in fields)
+    if re.search(r"bluetooth|bthenum|bthmodem|rfcomm|蓝牙", label, re.I):
+        return "other"
+    named = r"\b(?:OSR(?:[236](?:plus)?)?|SR6(?:MB)?|T[- ]?Code(?:ESP32)?)\b"
+    if re.search(named, label, re.I):
+        return "controller"
+    usb = r"\bUSB\b|FTDIBUS|CH34[01]|CP210\d|tty(?:USB|ACM)|cu\.usb"
+    if getattr(info, "vid", None) is not None or re.search(usb, label, re.I):
+        return "usb"
+    return "other"
 
 
-def _open_serial(transport, requested):
-    name = transport.resolve_port(requested)
+def _serial_inventory():
+    """Use one candidate ranking for the panel, automatic probe and connection."""
+    if serial is None:
+        return [], []
+    ports = []
+    named, usb = [], []
+    for info in sorted(list_ports.comports(), key=lambda item: item.device):
+        kind = _port_kind(info)
+        if kind == "controller":
+            named.append(info.device)
+        elif kind == "usb":
+            usb.append(info.device)
+        ports.append(dict(device=info.device, description=info.description or "",
+                          likely=kind in ("controller", "usb")))
+    return ports, named or usb
+
+
+def serial_ports():
+    """List serial devices without opening or sending commands to them."""
+    ports, candidates = _serial_inventory()
+    return {
+        "serial_available": serial is not None,
+        "ports": ports,
+        "auto_port": candidates[0] if len(candidates) == 1 else None,
+    }
+
+
+def _resolve_port(requested):
+    if serial is None:
+        raise ValueError("A physical port requires pyserial. Install "
+                         "Motion Lab's requirements.txt.")
+    ports, candidates = _serial_inventory()
+    if requested.casefold() != "auto":
+        for port in ports:
+            if os.path.normcase(port["device"]) == os.path.normcase(requested):
+                return port["device"]
+        raise ValueError(f"未找到串口 {requested}。请刷新列表后重新选择。")
+    if not candidates:
+        raise ValueError("未发现 USB 串口。请连接设备后刷新列表。")
+    if len(candidates) != 1:
+        raise ValueError(f"发现多个候选串口（{', '.join(candidates)}），请指定设备串口。")
+    return candidates[0]
+
+
+def _verify_version(link):
+    """Wait for a supported D1 reply before querying axes or sending motion."""
+    now = next_query = time.monotonic()
+    deadline = now + 4.0
+    pattern = rb"T[- ]?Code\s*[:=]?\s*v?0\.[34](?:\.\d+)?"
+    while now < deadline:
+        if now >= next_query:
+            if link.write(b"D1\n") != 3:
+                raise OSError("Incomplete firmware query.")
+            next_query = now + 0.8
+        reply = link.readline(256).strip()
+        if re.fullmatch(pattern, reply, re.I):
+            return reply.decode("ascii")
+        now = time.monotonic()
+    raise ValueError(f"{link.port} 未返回 T-Code v0.3/v0.4 版本号。请检查设备连接和固件。")
+
+
+def _open_serial(requested):
+    name = _resolve_port(requested)
     # Windows serial ports are exclusively opened by pyserial. Request an
     # exclusive lock explicitly on POSIX as well.
     options = {} if os.name == "nt" else {"exclusive": True}
-    link = transport.serial.Serial(
+    link = serial.Serial(
         None, BAUD, timeout=.25, write_timeout=.25, **options)
     try:
         link.dtr = False
         link.rts = False
         link.port = name
-        link.open()
+        try:
+            link.open()
+        except OSError as exc:
+            # pyserial on Windows wraps PermissionError inside SerialException.
+            if (exc.errno in (errno.EACCES, errno.EBUSY, errno.EPERM)
+                    or getattr(exc, "winerror", None) in (5, 32)
+                    or re.search(r"PermissionError|access is denied|resource busy|"
+                                 r"permission denied|WinError (?:5|32)\b", str(exc), re.I)):
+                raise ValueError(f"Serial port {name} is busy or access was denied.") from exc
+            raise
         link.reset_input_buffer()
-        firmware = transport.verify_version(link)
+        firmware = _verify_version(link)
         return link, firmware
     except BaseException:
         link.close()
@@ -143,6 +213,28 @@ class SimulatedPort:
         self.is_open = False
 
 
+def _open_controller(port):
+    if port.casefold() == "sim":
+        link = SimulatedPort()
+        return link, link.osr_firmware, dict.fromkeys(AXES, (0, LIMIT))
+    link, firmware = _open_serial(port)
+    try:
+        return link, firmware, _axis_ranges(link)
+    except BaseException:
+        link.close()
+        raise
+
+
+def probe_device(port):
+    """Query firmware and axis ranges, then release the port without positioning."""
+    link, firmware, ranges = _open_controller(port)
+    try:
+        return dict(port=link.port, firmware=firmware, device_ranges=ranges,
+                    device_connected=False, source="probe")
+    finally:
+        link.close()
+
+
 class HardwareSink:
     """Send bounded positions at a fixed interval; never open an active move."""
 
@@ -183,8 +275,7 @@ class HardwareSink:
         self.step["L0"] = min(MAX_STEP, step)
 
     @classmethod
-    def open(cls, port, mm_total, *, confirmed_center=False, limits=None,
-             bridge_path=None):
+    def open(cls, port, mm_total, *, confirmed_center=False, limits=None):
         if not isinstance(port, str) or not port.strip():
             raise ValueError("A hardware port is required.")
         if type(confirmed_center) is not bool:
@@ -193,17 +284,7 @@ class HardwareSink:
                 or mm_total <= 0):
             raise ValueError("Measured full L0 travel must be positive.")
         requested = _ranges(limits) if limits is not None else None
-        if port.casefold() == "sim":
-            link = SimulatedPort()
-            firmware = link.osr_firmware
-            advertised = dict.fromkeys(AXES, (0, LIMIT))
-        else:
-            link, firmware = _open_serial(_transport(bridge_path), port)
-            try:
-                advertised = _axis_ranges(link)
-            except BaseException:
-                link.close()
-                raise
+        link, firmware, advertised = _open_controller(port)
         try:
             effective = advertised
             if requested is not None:

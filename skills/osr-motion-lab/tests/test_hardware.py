@@ -1,11 +1,16 @@
+import errno
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hardware import HardwareSink, SimulatedPort, INTERVAL_MS, MAX_STEP, _axis_ranges
+from hardware import (
+    HardwareSink, SimulatedPort, INTERVAL_MS, MAX_STEP, _axis_ranges,
+    probe_device, serial_ports,
+)
 from motion import AXES, LIMIT, _coupling_gains
 
 
@@ -24,6 +29,9 @@ class FakeSerial(SimulatedPort):
         super().__init__()
         self.records = iter(records)
 
+    def open(self):
+        self.is_open = True
+
     def reset_input_buffer(self):
         pass
 
@@ -32,6 +40,11 @@ class FakeSerial(SimulatedPort):
 
 
 class HardwareTests(unittest.TestCase):
+    def setUp(self):
+        self.driver = self.enterContext(patch("hardware.serial"))
+        self.catalog = self.enterContext(patch("hardware.list_ports")).comports
+        self.catalog.return_value = [SimpleNamespace(device="COM42", description="CH340")]
+
     def sink(self, mm_total=65, ranges=None, link=None):
         self.clock = Clock()
         return HardwareSink(link or SimulatedPort(), "SIM",
@@ -55,8 +68,17 @@ class HardwareTests(unittest.TestCase):
         self.assertTrue(all(0 <= value <= 1 for value in normalized.values()))
 
     def test_SIM_opens_without_motor_commands_or_serial_dependency(self):
-        with patch("hardware._transport", side_effect=AssertionError("serial")):
+        with patch("hardware.serial", None):
             sink = HardwareSink.open("SIM", 65)
+            self.assertEqual(probe_device("sim")["port"], "SIM")
+            self.assertEqual(serial_ports(), {"serial_available": False,
+                                              "auto_port": None, "ports": []})
+            for port in ("auto", "COM42"):
+                with self.assertRaisesRegex(ValueError, "requires pyserial"):
+                    probe_device(port)
+                with self.assertRaisesRegex(ValueError, "requires pyserial"):
+                    HardwareSink.open(port, 65)
+        self.catalog.assert_not_called()
         self.assertEqual(sink.last_tcode, "")
         self.assertFalse(sink.link.frames)
         self.assertEqual(sink.positions, dict.fromkeys(AXES, 5000))
@@ -67,18 +89,120 @@ class HardwareTests(unittest.TestCase):
         sink.close()
 
     def test_real_requires_explicit_valid_travel_before_open(self):
-        with patch("hardware._transport", side_effect=AssertionError("serial")):
-            for travel, centered in ((65, "yes"), (None, True), (0, True)):
-                with self.subTest(travel=travel, centered=centered):
-                    with self.assertRaises(ValueError):
-                        HardwareSink.open("COM7", travel, confirmed_center=centered)
+        for travel, centered in ((65, "yes"), (None, True), (0, True)):
+            with self.subTest(travel=travel, centered=centered):
+                with self.assertRaises(ValueError):
+                    HardwareSink.open("COM7", travel, confirmed_center=centered)
+        self.catalog.assert_not_called()
+
+    def test_inventory_auto_port_requires_one_best_candidate_and_never_opens(self):
+        bluetooth = SimpleNamespace(device="COM1", description="Bluetooth USB", vid=1)
+        usb = SimpleNamespace(device="COM2", description="CH340")
+        named = SimpleNamespace(device="COM3", description=None, product="SR6MB")
+        for devices, expected in (
+                ([], None),
+                ([bluetooth], None),
+                ([usb, bluetooth], "COM2"),
+                ([usb, SimpleNamespace(device="COM4", description=None, vid=42)], None),
+                ([usb, named, bluetooth], "COM3"),
+                ([named, usb, SimpleNamespace(device="COM4", description="OSR2")], None),
+                ([SimpleNamespace(device="/dev/ttyACM0", description="")], "/dev/ttyACM0")):
+            with self.subTest(devices=devices):
+                self.catalog.return_value = devices
+                inventory = serial_ports()
+                self.assertTrue(inventory["serial_available"])
+                self.assertEqual(inventory["auto_port"], expected)
+                self.assertEqual(inventory["ports"], [
+                    dict(device=p.device, description=p.description or "", likely=p != bluetooth)
+                    for p in sorted(devices, key=lambda p: p.device)
+                ])
+        self.driver.Serial.assert_not_called()
+
+    def test_auto_rejects_ambiguity_and_missing_devices_before_open(self):
+        self.catalog.return_value = [SimpleNamespace(device="COM1", description="蓝牙")]
+        with self.assertRaisesRegex(ValueError, "未发现 USB 串口"):
+            probe_device("auto")
+        self.catalog.return_value.extend([
+            SimpleNamespace(device="COM3", description="USB"),
+            SimpleNamespace(device="COM2", description="CP2102"),
+        ])
+        with self.assertRaisesRegex(ValueError, "发现多个候选串口（COM2, COM3）"):
+            HardwareSink.open("auto", 50)
+        with self.assertRaisesRegex(ValueError, "未找到串口 COM7。"):
+            probe_device("COM7")
+        self.driver.Serial.assert_not_called()
+        link = FakeSerial([b"T-Code v0.3.1\r\n"] + [
+            f"{axis} 0 9999\n".encode() for axis in AXES
+        ])
+        self.driver.Serial.return_value = link
+        sink = HardwareSink.open("COM2", 50)
+        self.addCleanup(sink.close)
+        self.assertEqual(sink.port, "COM2")
+        self.assertEqual(sink.firmware, "T-Code v0.3.1")
+        self.assertFalse(sink.ready)
+        self.assertEqual(list(link.frames), [b"D1\n", b"D2\n"])
+
+    def test_probe_only_queries_firmware_and_ranges_then_releases_port(self):
+        self.catalog.return_value.append(SimpleNamespace(device="COM7", description="TCodeESP32"))
+        records = [f"{axis} 100 9000\n".encode() for axis in AXES]
+        for valid in (True, False):
+            with self.subTest(valid=valid):
+                ranges = records if valid else [records[0], b"L0 200 8000\n"]
+                link = FakeSerial([b"booting\n", b"TCode v0.4\n", *ranges])
+                self.driver.Serial.return_value = link
+                if valid:
+                    self.assertEqual(probe_device("auto"), {
+                        "port": "COM7", "firmware": "TCode v0.4",
+                        "device_ranges": dict.fromkeys(AXES, (100, 9000)),
+                        "device_connected": False, "source": "probe",
+                    })
+                else:
+                    with self.assertRaisesRegex(ValueError, "Conflicting D2"):
+                        probe_device("auto")
+                self.assertEqual(link.port, "COM7")
+                self.assertFalse(link.dtr)
+                self.assertFalse(link.rts)
+                self.assertFalse(link.is_open)
+                self.assertEqual(list(link.frames), [b"D1\n", b"D2\n"])
+
+    def test_D1_retries_then_aborts_before_D2_for_unsupported_firmware(self):
+        link = FakeSerial([b"TCode v0.5\n", b"garbage TCode v0.4\n", b"TCode v0.40\n"])
+        self.driver.Serial.return_value = link
+        with patch("hardware.time.monotonic", side_effect=[0, 0.25, 0.8, 1.6, 4.0]):
+            with self.assertRaisesRegex(ValueError, "COM42 未返回 T-Code v0.3/v0.4"):
+                probe_device("auto")
+        self.assertEqual(list(link.frames), [b"D1\n"] * 3)
+        self.assertFalse(link.is_open)
+
+    def test_incomplete_D1_closes_port_before_reading_or_moving(self):
+        link = self.driver.Serial.return_value
+        link.write.return_value = 2
+        with self.assertRaisesRegex(OSError, "Incomplete firmware query"):
+            HardwareSink.open("COM42", 65)
+        link.write.assert_called_once_with(b"D1\n")
+        link.readline.assert_not_called()
+        link.close.assert_called_once_with()
+
+    def test_busy_serial_port_is_reported_and_closed_before_any_query(self):
+        for error in (PermissionError(errno.EACCES, "denied"),
+                      OSError(errno.EBUSY, "busy"),
+                      OSError("could not open port 'COM42': PermissionError(13, '拒绝访问')"),
+                      OSError("[WinError 32] In use")):
+            with self.subTest(error=error):
+                link = self.driver.Serial.return_value
+                link.reset_mock()
+                link.open.side_effect = error
+                with self.assertRaisesRegex(ValueError, "COM42 is busy") as raised:
+                    probe_device("auto")
+                self.assertIs(raised.exception.__cause__, error)
+                link.close.assert_called_once_with()
+                link.write.assert_not_called()
 
     def test_D2_requires_six_axes_and_intersects_calibrated_ranges(self):
         records = [f"{axis} 100 9000 Axis {axis}\n".encode() for axis in AXES]
         link = FakeSerial(records)
         limits = dict.fromkeys(AXES, (500, 9500))
-        with patch("hardware._transport", return_value=object()), patch(
-                "hardware._open_serial", return_value=(link, "TCode v0.4")):
+        with patch("hardware._open_serial", return_value=(link, "TCode v0.4")):
             sink = HardwareSink.open("COM_FAKE", 65, confirmed_center=True,
                                      limits=limits)
         self.assertEqual(sink.ranges, dict.fromkeys(AXES, (500, 9000)))

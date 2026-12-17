@@ -17,6 +17,15 @@
   let disconnected = false;
   let savedRange = null;
   let commandError = null;
+  let copyResult = "";
+  let connectionAction = null;
+  let connectionError = null;
+  let portList = [];
+  let autoPort;
+  let portsRequested = false;
+  let portsLoading = false;
+  let portsError = false;
+  let serialAvailable = null;
   let editCounter = 0;
   const queue = [];
   let previousTCode = "";
@@ -26,7 +35,7 @@
 
   try {
     simulator = new window.OSREmulator(el("viewport"), {model: "SR6"});
-    simulator.renderer.setClearColor(0x20272d);
+    simulator.renderer.setClearColor(0x161e26);
     cameraStart = simulator.camera.position.clone();
     centerStart = simulator.controls.target.clone();
   } catch (error) {
@@ -46,6 +55,245 @@
   });
 
   const formatPair = (axes, positions) => axes.map(key => String(positions[key]).padStart(4, "0")).join(" / ");
+  const readouts = axes.map(axis => {
+    const card = document.createElement("div");
+    card.className = "axis-readout";
+    card.dataset.axis = axis;
+    const header = document.createElement("div");
+    header.className = "axis-heading";
+    const label = document.createElement("span");
+    const value = document.createElement("span");
+    value.className = "axis-value";
+    value.textContent = "—";
+    header.append(label, value);
+    const rail = document.createElement("div");
+    rail.className = "axis-rail";
+    rail.setAttribute("aria-hidden", "true");
+    const limits = document.createElement("div");
+    limits.className = "axis-range";
+    limits.textContent = "—";
+    card.append(header, rail, limits);
+    el("axis-monitor").append(card);
+    return {axis, card, label, value, rail, limits};
+  });
+
+  function renderMonitor(state) {
+    const frame = state.tcode?.trim() || "";
+    for (const {axis, card, value, rail, limits} of readouts) {
+      const range = state.measurement?.limits?.[axis];
+      const position = state.positions[axis];
+      const hasPosition = Number.isFinite(position) &&
+        (state.target !== "hardware" || state.device_ready || frame.includes(axis));
+      value.textContent = hasPosition ? String(position).padStart(4, "0") : "—";
+      limits.textContent = range ? t("monitor.range", {low: range[0], high: range[1]}) : "—";
+      rail.style.setProperty("--from", (range?.[0] ?? 0) / 99.99 + "%");
+      rail.style.setProperty("--to", (range?.[1] ?? 9999) / 99.99 + "%");
+      rail.style.setProperty("--target", hasPosition ? position / 99.99 + "%" : "-100%");
+      card.dataset.muted = String(state.l0_only && axis !== "L0");
+      card.dataset.selected = String(state.measurement?.active === true && axis === state.measurement.axis);
+    }
+    if (el("output-code").textContent !== (frame || "—")) el("output-code").textContent = frame || "—";
+    el("copy-frame").disabled = !frame;
+  }
+
+  el("copy-frame").addEventListener("click", async () => {
+    const frame = lastState?.tcode?.trim();
+    if (!frame) return;
+    try {
+      await navigator.clipboard.writeText(frame);
+      copyResult = "monitor.copied";
+    } catch {
+      copyResult = "monitor.copyUnavailable";
+    }
+    el("copy-feedback").textContent = t(copyResult);
+  });
+
+  const devicePort = el("device-port");
+  const deviceTravel = el("device-travel");
+  const deviceRanges = axes.map(axis => {
+    const label = document.createElement("dt");
+    label.textContent = axis;
+    const value = document.createElement("dd");
+    el("device-ranges").append(label, value);
+    return {axis, value};
+  });
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function renderPortOptions() {
+    const current = devicePort.value;
+    const automatic = devicePort.options[0];
+    automatic.textContent = autoPort ? t("device.ports.auto", {port: autoPort}) : t("device.auto");
+    const options = portList.map(port => {
+      const description = port.description && port.description !== port.device && port.description !== "n/a";
+      const label = description ? `${port.device} · ${port.description}` :
+        port.likely ? t("device.ports.likely", {port: port.device}) : port.device;
+      return new Option(label, port.device);
+    });
+    // Keep the user's choice explicit if the device was unplugged between scans.
+    if (current !== "auto" && !portList.some(port => port.device === current)) {
+      const missing = new Option(t("device.ports.missing", {port: current}), current);
+      missing.disabled = true;
+      options.unshift(missing);
+    }
+    devicePort.replaceChildren(automatic, ...options);
+    devicePort.value = current;
+  }
+
+  function portSelectionIssue() {
+    if (!portsRequested || portsLoading || portsError) return "";
+    if (devicePort.value !== "auto") {
+      return devicePort.selectedOptions[0]?.disabled ? t("device.portMissing", {detail: devicePort.value}) : "";
+    }
+    if (!portList.length) return t("device.ports.empty");
+    if (autoPort === null) {
+      const candidates = portList.filter(port => port.likely).map(port => port.device);
+      return candidates.length > 1
+        ? t("device.portAmbiguous", {detail: candidates.join(", ")})
+        : t("device.ports.choose");
+    }
+    return "";
+  }
+
+  function renderDeviceConnection(state) {
+    const hardware = state?.target === "hardware";
+    const open = hardware && state.device_connected;
+    const available = state?.host_version >= 8 && !disconnected;
+    const action = connectionAction || (state?.device_connecting ? "connect" : null);
+    const editing = available && !action && !sending;
+    const status = el("device-state");
+    let key = "simulator";
+    if (disconnected) key = "unknown";
+    else if (action === "connect") key = "connecting";
+    else if (action === "disconnect") key = "disconnecting";
+    else if (open) key = !state.device_ready ? "calibration" : state.measurement?.active ? "measuring" : "ready";
+    else if (hardware) key = "offline";
+    if (status.dataset.state !== key) status.dataset.state = key;
+    setText(status, state ? t("device.status." + key) : "");
+    let summary = "";
+    if (disconnected || action) {
+      summary = t("device.status." + key);
+    } else if (state) {
+      const target = !hardware ? t("scope.simulator") : state.port === "SIM" ? t("scope.serial") :
+        t("scope.device", {port: state.port || t("hardware.unknownPort")});
+      const scope = t(state.l0_only && !state.device_centering ? "scope.single" : "scope.all");
+      summary = hardware && !open ? target : target + " · " + scope;
+    }
+    setText(el("output-scope"), summary);
+    el("device-form").hidden = open;
+    el("device-details").hidden = !hardware;
+    if (hardware) {
+      setText(el("device-firmware"), state.firmware || "—");
+      setText(el("device-connected-travel"), Number.isFinite(state.mm_total) ? t("device.measuredValue", {travel: state.mm_total}) : "—");
+      el("device-range-details").hidden = !open || !state.device_ranges;
+      for (const {axis, value} of deviceRanges) {
+        const range = state.device_ranges?.[axis];
+        setText(value, range ? `${range[0]}–${range[1]}` : "—");
+      }
+    }
+    devicePort.disabled = !editing || serialAvailable === false;
+    deviceTravel.disabled = !editing || serialAvailable === false;
+    el("device-refresh").disabled = !editing || portsLoading;
+    const issue = portSelectionIssue();
+    const connect = el("device-connect");
+    connect.disabled = !editing || portsLoading || serialAvailable === false || Boolean(issue);
+    setText(connect, t(action === "connect" ? "device.connectingButton" : "device.connect"));
+    const disconnect = el("device-disconnect");
+    disconnect.disabled = !editing;
+    setText(disconnect, t(action === "disconnect" ? "device.disconnectingButton" : open ? "device.disconnect" : "device.returnToSimulator"));
+    el("device-update-note").hidden = !state || state.host_version >= 8;
+    const note = portsLoading ? t("device.ports.scanning") : portsError ? t("device.ports.failed") :
+      serialAvailable === false ? t("device.ports.unavailable") : issue;
+    setText(el("device-ports-status"), available ? note : "");
+    const feedback = el("device-feedback");
+    feedback.hidden = !connectionError;
+    let message = "";
+    if (connectionError?.key === "device.cancelled") message = t(connectionError.key);
+    else if (connectionError) message = t("device.commandError", {
+      detail: connectionError.detail || t(connectionError.key, connectionError.params),
+    });
+    setText(feedback, message);
+  }
+
+  async function refreshDevicePorts() {
+    if (portsLoading) return;
+    portsRequested = portsLoading = true;
+    portsError = false;
+    connectionError = null;
+    renderDeviceConnection(lastState);
+    try {
+      const response = await fetch("./api/ports", {cache: "no-store", signal: AbortSignal.timeout?.(8000)});
+      if (!response.ok) throw Error(String(response.status));
+      const body = await response.json();
+      if (!Array.isArray(body?.ports)) throw Error(t("error.response"));
+      serialAvailable = body.serial_available !== false;
+      portList = body.ports.filter(port => typeof port?.device === "string" && port.device);
+      autoPort = body.auto_port;
+      if (autoPort === undefined) {
+        const candidates = portList.filter(port => port.likely);
+        if (candidates.length === 1) autoPort = candidates[0].device;
+      }
+      renderPortOptions();
+    } catch {
+      portsError = true;
+    } finally {
+      portsLoading = false;
+      renderDeviceConnection(lastState);
+    }
+  }
+
+  async function changeConnection(action, options = {}) {
+    if (connectionAction || !lastState || disconnected || sending || lastState.device_connecting) return;
+    const atStart = ++editCounter;
+    connectionAction = action;
+    connectionError = null;
+    renderDeviceConnection(lastState);
+    applyControls(lastState);
+    try {
+      const response = await fetch("./api/connection", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action, ...options}), signal: AbortSignal.timeout?.(15000),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body?.positions) {
+        const known = knownDeviceError(body?.error);
+        connectionError = known || (body?.error ? {detail: body.error} : {
+          key: response.ok ? "error.response" : "error.http", params: {status: response.status},
+        });
+      } else if (atStart === editCounter && !sending) {
+        ++editCounter;
+        update(body);
+      }
+    } catch {
+      connectionError = {key: "error.connection"};
+    } finally {
+      connectionAction = null;
+      renderDeviceConnection(lastState);
+      if (!sending && !disconnected) applyControls(lastState);
+    }
+  }
+
+  el("device-refresh").addEventListener("click", refreshDevicePorts);
+  devicePort.addEventListener("change", () => {
+    connectionError = null;
+    renderDeviceConnection(lastState);
+  });
+  el("device-disconnect").addEventListener("click", () => changeConnection("disconnect"));
+  deviceTravel.addEventListener("input", () => deviceTravel.setCustomValidity(""));
+  el("device-form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (el("device-connect").disabled) return;
+    const measured = deviceTravel.valueAsNumber;
+    if (!Number.isFinite(measured) || measured <= 0) {
+      deviceTravel.setCustomValidity(t("device.invalidTravel"));
+      deviceTravel.reportValidity();
+      return;
+    }
+    void changeConnection("connect", {port: devicePort.value, mm_total: measured});
+  });
+
   const traces = definitions.map(definition => {
     const panel = document.createElement("article");
     panel.className = "trace";
@@ -167,29 +415,33 @@
   function renderControlLabels(state) {
     const hardware = state.target === "hardware";
     const hardwareOffline = hardware && !state.device_connected;
+    const softwareSerial = hardware && state.port === "SIM";
     const measuring = state.measurement?.active;
     const centering = state.device_centering === true;
     const ready = state.device_ready === true;
-    el("stage-title").textContent = t(hardware ? "hardware.stage" : "stage.title");
-    el("controls-title").textContent = t(measuring ? hardware ? "hardware.calibration" : "measure.title" : hardware ? "hardware.controls" : "controls.title");
+    el("stage-title").textContent = t(softwareSerial ? "hardware.simStage" : hardware ? "hardware.stage" : "stage.title");
+    el("controls-title").textContent = t(measuring ? hardware && !softwareSerial ? "hardware.calibration" : "measure.title" : hardware && !softwareSerial ? "hardware.controls" : "controls.title");
     el("measure-exit").textContent = t(hardware ? "hardware.finishCalibration" : "measure.exit");
-    el("demo").querySelector("[data-i18n]").textContent = t(hardware ? "hardware.demo" : "playback.demo");
+    el("demo").querySelector("[data-i18n]").textContent = t(hardware && !softwareSerial ? "hardware.demo" : "playback.demo");
     el("limits-caption").textContent = t(hardware ? "hardware.limits" : "limits.caption");
     const notice = el("hardware-notice");
     notice.hidden = !hardware;
     if (hardware) {
       notice.dataset.connected = String(!hardwareOffline && !disconnected);
-      const key = hardwareOffline && state.device_error ? "hardware.failed" : hardwareOffline || disconnected ? "hardware.disconnected" : "hardware.connected";
+      const key = disconnected ? "hardware.unknownState" :
+        softwareSerial ? hardwareOffline ? "hardware.simOffline" : "hardware.sim" :
+        hardwareOffline && state.device_error ? "hardware.failed" : hardwareOffline ? "hardware.disconnected" : "hardware.connected";
       const message = t(key, {port: state.port || t("hardware.unknownPort")});
       if (el("hardware-status").textContent !== message) el("hardware-status").textContent = message;
-      el("hardware-display-note").textContent = t(ready ? "hardware.commanded" : "hardware.uncentered");
+      el("hardware-display-note").textContent = disconnected ? t("hardware.retryStop") :
+        softwareSerial ? "" : t(ready ? "hardware.commanded" : "hardware.uncentered");
     }
     el("measure-enter").textContent = t(hardware ? state.phase === "playing" ? "hardware.stopToCalibrate" : "hardware.enterCalibration" : state.phase === "playing" ? "measure.stopToEnter" : "measure.enter");
     const center = el("hardware-centering");
-    center.hidden = !hardware || !measuring;
+    center.hidden = !hardware || !measuring || disconnected;
     if (!center.hidden) {
       const centeringKey = state.centering_phase === "auxiliary" ? "hardware.centeringAux" : state.centering_phase === "stroke" ? "hardware.centeringStroke" : "hardware.centering";
-      const message = t(hardwareOffline || disconnected ? "hardware.offline" : centering ? centeringKey : ready ? "hardware.ready" : "hardware.centerRequired");
+      const message = t(hardwareOffline ? "hardware.offline" : centering ? centeringKey : ready ? "hardware.ready" : "hardware.centerRequired");
       const status = el("hardware-centering-status");
       if (status.textContent !== message) status.textContent = message;
       el("center-all").textContent = t(centering ? "hardware.centeringButton" : "hardware.centerAll");
@@ -221,17 +473,20 @@
     el("only-l0").checked = state.l0_only;
     for (const radio of document.querySelectorAll("input[name=mode]")) radio.checked = radio.value === state.mode;
     const hardwareOffline = state.target === "hardware" && !state.device_connected;
-    enableInputs(!hardwareOffline);
+    const connecting = connectionAction === "connect" || state.device_connecting;
+    const switching = Boolean(connectionAction || connecting);
+    enableInputs(!hardwareOffline && !switching);
+    if (connecting) el("stop").disabled = false;
     const centerAndCalibrate = hardware && active;
     const centering = state.device_centering === true;
-    el("center-all").disabled = !centerAndCalibrate || hardwareOffline || centering;
-    el("centering-stop").disabled = !centerAndCalibrate || hardwareOffline || !centering;
+    el("center-all").disabled = !centerAndCalibrate || hardwareOffline || centering || switching;
+    el("centering-stop").disabled = !centerAndCalibrate || hardwareOffline || !centering || switching;
     if (centerAndCalibrate && (state.device_ready !== true || centering || hardwareOffline)) {
       el("manual-controls").disabled = el("measure-exit").disabled = el("only-l0").disabled = true;
       for (const row of limitRows) row.low.disabled = row.high.disabled = true;
     }
     const thinking = el("thinking");
-    thinking.disabled = typeof state.thinking !== "boolean";
+    thinking.disabled = typeof state.thinking !== "boolean" || switching;
     thinking.checked = state.thinking === true;
     if (!active) return;
     const axis = el("measure-axis");
@@ -275,17 +530,24 @@
     if (!state.positions) throw Error(t("error.response"));
     disconnected = false;
     const now = performance.now();
-    const initial = !lastState || lastState.session !== state.session;
-    if (initial) {
+    const newOutput = !lastState || lastState.session !== state.session ||
+      lastState.target !== state.target || lastState.port !== state.port ||
+      lastState.device_connected !== state.device_connected ||
+      lastState.device_generation !== state.device_generation || lastState.frames > state.frames;
+    if (newOutput) {
+      connectionError = null;
       samples.length = 0;
       previousTCode = "";
+      copyResult = "";
+      el("copy-feedback").textContent = "";
+      if (state.device_connected && Number.isFinite(state.mm_total)) deviceTravel.value = state.mm_total;
     }
     // A measurement packet commands a single axis. If the browser misses
     // intervening packets, restore the other axes from the latest snapshot.
-    if (simulator && (initial || (state.measurement?.active && state.frames > lastState.frames + 1))) {
-      const missed = axes.filter(a => initial || !state.tcode.includes(a));
+    if (simulator && (newOutput || (state.measurement?.active && state.frames > lastState.frames + 1))) {
+      const missed = axes.filter(a => newOutput || !state.tcode.includes(a));
       if (missed.length) simulator.write(missed.map(a => a + String(state.positions[a]).padStart(4, "0") +
-        (initial ? "I1" : "I80")).join(" ") + "\n");
+        (newOutput ? "I1" : "I80")).join(" ") + "\n");
     }
     if (simulator && state.tcode && state.tcode !== previousTCode) {
       simulator.write(state.tcode.trim() + "\n");
@@ -297,9 +559,14 @@
       while (samples.length > 1 && now - samples[0].time > timeWindow) samples.shift();
     }
     renderPlayback(state);
+    renderMonitor(state);
     renderControlLabels(state);
+    renderDeviceConnection(state);
     if (!sending) applyControls(state);
     lastState = state;
+    if (state.host_version >= 8 && !state.device_connecting && !state.device_connected && !portsRequested) {
+      void refreshDevicePorts();
+    }
   }
 
   function renderPlayback(state) {
@@ -342,12 +609,15 @@
     el("status").textContent = el("segment").textContent = message;
     el("status").parentElement.dataset.phase = "disconnected";
     if (lastState?.target === "hardware") renderControlLabels(lastState);
+    renderDeviceConnection(lastState);
   }
 
   // Repaint labels from the cached state. Do not replay a frame, send a command
   // or rewrite the user's input when they change the interface language.
   function renderLocaleLabels() {
     if (!simulator) el("view-hint").textContent = t("error.webgl");
+    for (const {axis, label} of readouts) label.textContent = t("axis.option." + axis);
+    el("copy-feedback").textContent = copyResult ? t(copyResult) : "";
     for (const trace of traces) {
       const module = t("trace." + trace.track);
       trace.title.textContent = module;
@@ -360,11 +630,15 @@
       low.setAttribute("aria-label", t("measure.lowerLabel", {axis}));
       high.setAttribute("aria-label", t("measure.upperLabel", {axis}));
     }
-    for (const input of document.querySelectorAll('input[type="number"]')) {
+    for (const input of document.querySelectorAll('input[type="number"]:not(#device-travel)')) {
       if (input.validity.customError) input.setCustomValidity(t("error.coordinateRange", {min: input.min, max: input.max}));
     }
+    if (deviceTravel.validity.customError) deviceTravel.setCustomValidity(t("device.invalidTravel"));
+    renderPortOptions();
+    renderDeviceConnection(lastState);
     if (lastState) {
       renderPlayback(lastState);
+      renderMonitor(lastState);
       renderControlLabels(lastState);
     }
     if (disconnected) showDisconnected();
@@ -375,7 +649,7 @@
     let delay = document.hidden ? 350 : 32;
     const atStart = sending ? -1 : editCounter;
     try {
-      const response = await fetch("./api/state", {cache: "no-store"});
+      const response = await fetch("./api/state", {cache: "no-store", signal: AbortSignal.timeout?.(3000)});
       if (!response.ok) throw Error(String(response.status));
       const state = await response.json();
       if (atStart === editCounter && !sending) update(state);
@@ -384,6 +658,7 @@
         disconnected = true;
         showDisconnected();
         enableInputs(false);
+        el("stop").disabled = !lastState;
         delay = 800;
       }
     }
@@ -419,6 +694,25 @@
     [/^Invalid working range for ([LR][012])\.$/, "error.hardwareRange"],
     [/^The range for ([LR][012]) must include its midpoint\.$/, "error.hardwareMidpoint"],
   ];
+  const deviceErrors = [
+    [/^Serial port (.+?) is busy or access was denied\.$/, "device.portBusy"],
+    [/^could not open port ['"](.+?)['"].*(?:PermissionError|Access is denied|Device or resource busy|拒绝访问)/i, "device.portBusy"],
+    [/^Connection cancelled\.$/, "device.cancelled"],
+    [/^Measured full L0 travel must be positive\.$/, "device.invalidTravel"],
+    [/^未发现 USB 串口/, "device.ports.empty"],
+    [/^未找到串口 (.+?)。/, "device.portMissing"],
+    [/^发现多个候选串口（(.+?)）/, "device.portAmbiguous"],
+    [/^(.+?) 未返回 T-Code v0\.3\/v0\.4/, "device.firmwareMissing"],
+    [/^Device did not advertise all six position axes\. (.+)$/, "device.axesMissing"],
+  ];
+  function knownDeviceError(message) {
+    if (typeof message !== "string") return null;
+    for (const [pattern, key] of deviceErrors) {
+      const match = pattern.exec(message);
+      if (match) return {key, params: {detail: match[1]}};
+    }
+    return knownError(message);
+  }
   function knownError(message) {
     if (serverErrors.has(message)) return {key: serverErrors.get(message)};
     if (typeof message !== "string") return null;
@@ -432,6 +726,7 @@
     sending = true;
     savedRange = commandError = null;
     renderFeedback();
+    renderDeviceConnection(lastState);
     while (queue.length) {
       if (slider(queue[0]) && nextSliderAt > performance.now()) await wait(nextSliderAt - performance.now());
       const item = queue.shift();
@@ -439,7 +734,7 @@
       try {
         const response = await fetch("./api/" + item.route, {
           method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify(item.payload),
+          body: JSON.stringify(item.payload), signal: AbortSignal.timeout?.(3000),
         });
         const body = await response.json().catch(() => null);
         if (!response.ok || !body?.positions) {
@@ -463,6 +758,7 @@
       }
     }
     sending = false;
+    renderDeviceConnection(lastState);
   }
   function command(route, payload) {
     ++editCounter;
@@ -480,7 +776,11 @@
     if (!e.target.disabled) command("thinking", {enabled: e.target.checked});
   });
   el("demo").addEventListener("click", () => command("demo", {}));
-  el("stop").addEventListener("click", () => command("stop", {}));
+  function stopOutput() {
+    queue.length = 0;
+    command("stop", {});
+  }
+  el("stop").addEventListener("click", stopOutput);
   const manual = (action, extra = {}) => command("measure", {action, ...extra});
   el("center-all").addEventListener("click", e => {
     e.currentTarget.disabled = true;
@@ -488,7 +788,7 @@
   });
   el("centering-stop").addEventListener("click", e => {
     e.currentTarget.disabled = true;
-    command("stop", {});
+    stopOutput();
   });
   el("measure-enter").addEventListener("click", () => manual("enter"));
   el("measure-exit").addEventListener("click", () => manual("exit"));
