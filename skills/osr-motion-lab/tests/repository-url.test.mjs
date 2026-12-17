@@ -168,7 +168,7 @@ test("a local profile selects the paired host for both link and bare command wit
     ["status"], ["launch", "--profile", "bench_A-2"], ["status"], ["launch", "--profile", "bench_A-2"],
   ]);
   for (const reply of replies) {
-    assert.match(reply.text, /v0\.12\.5.*真机已连接 · 等待第一条动作指令.*COM3.*六轴/);
+    assert.match(reply.text, /v0\.12\.6.*真机已连接 · 等待第一条动作指令.*COM3.*六轴/);
     assert.doesNotMatch(reply.text, /待校准|测量中/);
   }
   assert.equal(fetch.mock.callCount(), 0);

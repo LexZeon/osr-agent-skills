@@ -32,7 +32,7 @@ function isRepositoryPrompt(event) {
   return before ? !after && useSkill.test(before) : useSkill.test(after);
 }
 const hostVersion = 19;
-const panelVersion = state => state.host_version >= hostVersion ? "v0.12.5" : "旧版预览";
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.6" : "旧版预览";
 function pairingError(state, profile) {
   if (state.profile_error) return state.profile_error;
   if (profile && (state.target !== "hardware" || !state.port || state.port === "SIM" ||

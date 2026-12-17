@@ -281,6 +281,39 @@ test("finite stages use their own residence times and hold settings through the 
   assert.deepEqual([held.tilt.link, held.twist.link], ["independent", "independent"]);
 });
 
+test("the planner chooses a width multiplier and each L0 preset keeps its own midpoint", async () => {
+  const t = tracks();
+  t.l0 = [slot("l0", {low: .1, high: .9}), slot("l0", {low: .125, high: .625}),
+    slot("l0", {low: .75, high: .75})];
+  const original = structuredClone(t);
+  const change = {field: "l0.span", preset: 0, operation: "scale", value: .5};
+  const f = fixture({userText: "只把上下的幅度缩小一半，其他动作和速度保持原样。", current: {tracks: t},
+    operation: "edit", result: [{action: "edit", changes: [change]}]});
+  await f.run();
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.records, [{action: "edit", edits: {l0: [
+    {low: .3, high: .7}, {low: .25, high: .5}, {low: .75, high: .75},
+  ]}}]);
+  assert.deepEqual(t, original);
+});
+
+test("a free choice sets the width factor, with invalid scale edits rejected", async () => {
+  const current = {tracks: tracks()};
+  current.tracks.l0 = [slot("l0", {low: .125, high: .375})];
+  const run = change => fixture({current, operation: "edit", choice: "independent",
+    userText: "Cut the travel in half", instruction: "Double the vertical travel",
+    result: [{action: "edit", changes: [{field: "l0.span", preset: 1, operation: "scale", ...change}]}]});
+  const f = run({value: 2});
+  await f.run();
+  assert.equal(JSON.parse(f.requests[0].messages[1].content).instruction, "Double the vertical travel");
+  assert.deepEqual(f.records[0].edits.l0, [{low: 0, high: .5}]);
+  for (const input of [{value: -1}, {field: "l0.high", value: 1}, {field: "move.x", value: .3}]) {
+    const invalid = run(input);
+    await assert.rejects(invalid.run(), /Invalid span scale/);
+    assert.deepEqual(invalid.records, []);
+  }
+});
+
 test("a global target ratio scales only frequencies, across presets, curves and rests", async () => {
   const before = tracks();
   before.l0.push(slot("l0", {up_hz: 0, down_hz: 2}));

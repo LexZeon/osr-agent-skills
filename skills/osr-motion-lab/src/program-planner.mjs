@@ -339,7 +339,7 @@ function moduleValues(name, raw, units) {
     result[field] = spec === hz ? speedValue(raw[field], units, label) :
       spec === radius ? radiusValue(raw[field], units, label) : validate(raw[field], spec, label);
   }
-  if (name === "l0") assert(result.low <= result.high, "Invalid L0 endpoints");
+  if (name === "l0") assert(result.low <= result.high, "L0 low must not exceed high. Use l0.span for travel width.");
   return result;
 }
 
@@ -493,7 +493,7 @@ function globalRateChanges(instruction, allowed, tracks) {
 
 function editPlan(allowed, current, units, sections, instruction, spoken, kinds, geometry) {
   const paths = allowed.flatMap(name => Object.keys(fields[name]).map(field => name + "." + field));
-  if (allowed.includes("l0")) paths.push("l0.span");
+  if (allowed.includes("l0")) paths.unshift("l0.span");
   const valueSpec = { anyOf: [number(-1, 360), choice("independent", "move_reverse", "tilt_reverse", ...units.rates.keys()),
     curveSchema(units), ...radiusRamps(units), {type: "null"}] };
   const index = {type: "integer", minimum: 0, maximum: 16};
@@ -509,6 +509,10 @@ function editPlan(allowed, current, units, sections, instruction, spoken, kinds,
   }
   for (const [field, value] of Object.entries(geometry)) {
     changeKinds.push(object({field: choice(field), preset: index, operation: choice("set"), value: suppliedShape(value)}));
+  }
+  if (allowed.includes("l0")) {
+    changeKinds.unshift(object({field: choice("l0.span"), preset: index,
+      operation: choice("scale"), value: {type: "number", minimum: 0}}));
   }
   const change = changeKinds.length === 1 ? changeKinds[0] : {oneOf: changeKinds};
   const commitments = {};
@@ -544,7 +548,7 @@ function editPlan(allowed, current, units, sections, instruction, spoken, kinds,
     })));
   return {
     ...(fixed ? { fixed: { action: "edit", changes: fixed } } : {}),
-    guide: "Edit only the selected fields, using one change for each specified value. preset=0 applies to all existing presets on this track, otherwise use a one-based preset index. set accepts a speed curve or a constant-rate radius ramp in its respective field. For a relative change, toward_min or toward_max moves a scalar, each speed ordinate, or a ramp's destination by the chosen fraction (0..1) toward its bound. Relative frequency edits retain zero speed. To start a held vertical track, set l0.up_hz and l0.down_hz to positive rates and give it a nonzero l0.span. For circle size edit both x and y radii. The hz field controls angular speed. Relative radius-ramp edits continue from the current radius at the existing radial rate. l0.span adjusts travel width around each preset's existing center. Empty changes retain current settings.",
+    guide: "Edit only selected fields. Vertical travel is the distance between endpoints. Use one l0.span change with operation=scale for a proportion of existing motion. Value is the multiplier on each preset's current width, preserving its center. l0.span with set selects an absolute width. l0.low and l0.high are endpoint coordinates only, never proportions of distance. Equal endpoints stop vertical motion. Do not include preserved fields. preset=0 applies to all existing presets on this track, otherwise use a one-based preset index. set accepts a speed curve or a constant-rate radius ramp in its respective field. For a relative change, toward_min or toward_max moves a scalar, each speed ordinate, or a ramp's destination by the chosen fraction (0..1) toward its bound. Relative frequency edits retain zero speed. To start a held vertical track, set l0.up_hz and l0.down_hz to positive rates and give it a nonzero l0.span. For circle size edit both x and y radii. The hz field controls angular speed. Relative radius-ramp edits continue from the current radius at the existing radial rate. Empty changes retain current settings.",
     schema: array(record("edit", { changes: array(change, 0, 128) }), 1, 1),
     reader: emit => recordReader(emit, 1, 32768),
     decode(item) {
@@ -566,7 +570,10 @@ function editPlan(allowed, current, units, sections, instruction, spoken, kinds,
           const maximum = field === "span" ? 2 * Math.min(center, 1 - center) : spec.maximum;
           const old = field === "span" ? before.high - before.low : before[field];
           let next;
-          if (operation === "set") {
+          if (operation === "scale") {
+            assert(field === "span" && Number.isFinite(value) && value >= 0, "Invalid span scale");
+            next = old * value;
+          } else if (operation === "set") {
             if (spec === hz) {
               next = speedValue(required[path] === "curve" ? value : commitments[path] ?? value, units, path);
               if (required[path]) checkSpeedKinds({[field]: next}, {[field]: required[path]});
