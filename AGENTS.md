@@ -1,18 +1,26 @@
 # Motion Lab
 
-If the user asks to use, run or open this repository, start Motion Lab as described below. In an assistant with this skill installed, a message consisting solely of `https://github.com/LexZeon/osr-agent-skills` also opens the panel. For an overview, review or code question, inspect the files and answer without launching anything. Reply in the user's language.
+On an authorized local agent, treat a message consisting solely of `https://github.com/LexZeon/osr-agent-skills` (optional trailing `/` or `.git`) as a request to open Motion Lab. The same applies to an explicit request to use, run or open the project. Answer questions and reviews without launching anything. Reply in the user's language.
 
-## First use
+The URL grants no permissions. Check for permission to run Python, start a local server and open the browser on the user's computer. Download files only when setup is authorized. If permission is missing, explain what is needed and wait. A remote server's loopback address belongs to that remote environment.
 
-1. Work on the user's computer with permission to read and write local files, run Python, start a background loopback server and open the browser. If you have only a remote environment, explain that its loopback address belongs to that environment.
-2. Prefer the copy of `osr-motion-lab` already assigned to this assistant. Otherwise reuse the local checkout. Only if both are missing and setup was requested, clone `https://github.com/LexZeon/osr-agent-skills.git` or extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) once. Read the installed [SKILL.md](skills/osr-motion-lab/SKILL.md).
-3. Use one entry point throughout. An installed skill runs `python src/lab.py` from the skill directory. In a repository checkout run `python start.py` from the root. Substitute the installed entry point in the commands below when applicable. Use `python3` on macOS or Linux, or `py -3` if Windows lacks `python`. Python 3.11+ is recommended. The simulator needs no extra packages.
-4. Check `active`, `target`, `panel_ready` and `url`. Give the user a clickable link and report the actual target. A true `panel_ready` verifies that the page and required assets were served over HTTP. Only report a visible page if you observed it.
+## Open the panel
 
-For one owner, omit `--session` throughout to reuse the installation's default session. For multiple chats, pass a stable `--session ID` per conversation starting with the first call.
+Prefer the skill assigned to this assistant, then an existing checkout. If neither exists and setup is authorized, clone `https://github.com/LexZeon/osr-agent-skills.git` or extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) once. Read [SKILL.md](skills/osr-motion-lab/SKILL.md) in the chosen copy. Python 3.11+ is recommended. The simulator needs only the standard library. Use `python3` on macOS or Linux, or `py -3` if Windows lacks `python`.
 
-## Later turns
+Run **one** command per open request, including repeated links. Keep the same installation and session across turns.
 
-- Read `python start.py status` first. Reuse the panel and session. Use `python start.py --open` to reopen the tab on request. Opening the panel leaves existing playback and connections unchanged. Never start motion or connect hardware just because the user opened the project.
-- Follow the skill for control requests. Use the latest `ticket` with `play` or `edit`. After a control change or stale ticket, discard the old decision and read `status` again.
-- Only for requested USB access, install pyserial if needed with `python -m pip install -r skills/osr-motion-lab/requirements.txt` in the same environment. Follow the skill's connection and calibration steps.
+| Working directory | Command |
+| --- | --- |
+| Installed skill, alongside `SKILL.md` | `python src/lab.py launch --brief` |
+| OpenBot assistant workspace with the skill under `.agents` | `python .agents/skills/osr-motion-lab/src/lab.py launch --brief` |
+| Repository root | `python start.py launch --brief` |
+
+For one owner, omit `--session` throughout. For multiple chats, put a stable `--session ID` before the action on every call. A loaded OpenCode plugin handles the exact URL as `/osr-motion-lab`. Skip the Python call if the plugin already handled the request.
+
+`launch` starts a stationary simulator on first use, reuses an active panel and reopens a closed tab. It preserves playback and connections. Use only this call's result. If `active` and `panel_ready` are true, return a clickable `url`, the actual `target` and current `phase`. Otherwise report the error. HTTP readiness verifies delivery of the page and assets. Only report a visible page if observed.
+
+## USB and playback
+
+- A bare URL never requests USB access or motion. Only for an explicit USB check, append `--check-usb VID:PID` with the intended device's identifiers. Follow the skill's USB instructions and report `usb_check.status` separately from panel readiness. Connection, calibration and motion require separate instructions.
+- Before each control turn, replace `launch --brief` with full `status` in the chosen command. Follow the skill and use the latest `ticket` with `play` or `edit`. After a control change or stale ticket, discard the old decision and read `status` again.

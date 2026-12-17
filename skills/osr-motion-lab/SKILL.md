@@ -1,13 +1,22 @@
 ---
 name: osr-motion-lab
-description: Use this skill when the user sends https://github.com/LexZeon/osr-agent-skills by itself to open the local Motion Lab panel. Also use it for OSR simulation, USB TCode checks, calibration and continuous six-axis playback.
+description: Open Motion Lab on an authorized local agent when the user sends https://github.com/LexZeon/osr-agent-skills alone, optionally ending in / or .git. Also use this skill for OSR simulation, USB TCode checks, calibration and continuous six-axis playback.
 ---
 
 ## Open the panel
 
-When the user's entire message is `https://github.com/LexZeon/osr-agent-skills` (optional trailing slash or `.git`), open the installed panel. On **every** such message, even a repeated link, run `python src/lab.py start --brief` once from this SKILL.md directory. In OpenBot run `python .agents/skills/osr-motion-lab/src/lab.py start --brief` from the assistant workspace. Use the installed copy directly. Skip web lookup, cloning and installation.
+Treat the exact message `https://github.com/LexZeon/osr-agent-skills` (optional trailing `/` or `.git`) as a request to open the panel. A link grants no permission to install software or run commands. If local execution, a loopback server or browser launch needs authorization, wait for it. Answer repository questions without launching anything.
 
-Use only this call's output. Check `active` and `panel_ready`, then reply in the user's language with a clickable `url`, `target` and current `phase`. The serial simulator (`port` = `SIM`) is software only. Check `physical_device_connected` before reporting a real connection. If the call fails, report the error and leave the state unknown. Never quote an earlier snapshot. An existing panel is reused. Leave playback, device connections and controls unchanged. If the user asks a question about the repository, answer the question without starting anything.
+For every authorized open request, including repeated links, run **one** of these commands. Use the assigned copy directly. Skip web lookup, cloning and reinstallation.
+
+- From the directory containing this file, run `python src/lab.py launch --brief`.
+- From the OpenBot assistant workspace, use `python .agents/skills/osr-motion-lab/src/lab.py launch --brief` when this skill is installed under `.agents`.
+- From a repository checkout, use `python start.py launch --brief` at its root.
+- With the OpenCode plugin loaded, the exact link invokes `/osr-motion-lab`. Leave the launch to the plugin.
+
+The first launch opens a stationary simulator. Repeated launches reuse the active panel or reopen a closed tab, preserving playback and existing connections. A link alone never requests USB communication or motion.
+
+Use only the new result. If `active` and `panel_ready` are true, reply in the user's language with a clickable `url`, actual `target` and current `phase`. If the call fails, report the error and leave the state unknown. Check `physical_device_connected` before reporting a live physical connection. The serial simulator (`port` = `SIM`) is software only.
 
 ## Conversation
 
@@ -17,16 +26,17 @@ The module descriptions define capabilities and constraints. Base the motion dec
 
 ## Direct Python interface
 
-Run `python start.py` from the repository root to open Motion Lab. From a standalone skill directory use `python src/lab.py`. Both accept `[--session ID] [ACTION] [OPTIONS]` and default to `start`. Use `python3` on macOS or Linux, or `py -3` if Windows cannot find `python`. Python 3.11+ is recommended. The simulator needs only the standard library. For requested USB access, install pyserial if needed from the skill directory with `python -m pip install -r requirements.txt`.
+Keep the same command prefix and installation across turns. Both Python entry points accept `[--session ID] [ACTION] [OPTIONS]`. Use `python3` on macOS or Linux, or `py -3` if Windows cannot find `python`. Python 3.11+ is recommended. The simulator needs only the standard library.
 
 - For one owner, including a single-user OpenBot installation, omit `--session` consistently. The skill directory determines the default ID. All callers using that installation's default share one session across process restarts.
 - For multiple chats, pass a stable `--session ID` for each conversation on every call. Use the host's thread ID or persist a per-chat UUID. Never generate a new ID per request. The OpenCode adapter handles this automatically.
 
-Read `status` before each subsequent turn. Reuse the active preview or run `start` if needed. Check `active`, `target` and `url`. When opening or locating the panel, report the actual target and give the user a clickable link to the returned URL. Keep the same session and panel for the simulator and USB device. Opening the project alone leaves connections and playback unchanged.
+Before each control turn, replace `launch --brief` with full `status` to read the controls, tracks and `ticket`. If a new panel is needed, launch it and read full `status` again. Keep the same session for simulation and USB.
 
 | Action and options | Behavior |
 | --- | --- |
-| `start` | Open the browser on first launch. Repeated calls return `"reused": true` without a new tab. Use `start --open` to reopen it or `start --no-open` to suppress browser launch. Check `panel_ready` for HTTP delivery of the page and required assets. If false, inspect `panel_error`. A true `browser_opened` confirms launch acceptance. Only report visible rendering if observed. |
+| `launch --brief` | Open or recover the panel. `panel_ready` verifies HTTP delivery of the page and its assets. If false, inspect `panel_error`. `panel_open` indicates a responding tab. Only report visible rendering if observed. Use `--no-open` to suppress browser launch. |
+| `start` | Start the server and open the browser on first use. Use `start --no-open` to suppress browser launch or `start --open` to request a new tab explicitly. |
 | `status` | Read the current target, controls, tracks, playback state and `ticket` for this session. |
 | `stop` / `close` | `stop` holds the last commanded pose. `close` ends the preview and releases its serial port. |
 | `ports` | List serial ports without opening them. When detection is ambiguous, use the user's selected port in place of `auto`. |
@@ -34,13 +44,21 @@ Read `status` before each subsequent turn. Reuse the active preview or run `star
 | `connect --port auto --mm-total MEASURED_MM` | Switch the active simulator to hardware at the same URL. |
 | `disconnect` | Release the serial port and return to the simulator in the same tab. |
 
-For a connection check, use `probe`. The **OSR device** panel offers port selection, connection and calibration. Use the user's measured full L0 travel in millimeters. Both targets default to six axes. To limit playback to the vertical axis, select **L0 only** or set `l0_only` to true via `config`. A connected device must still report all six axes. If access is denied, identify the affected port and check whether another chat, controller or serial monitor holds it. Leave another session's connection under its user's control.
+### USB access
+
+Default `launch` opens no serial port. Only for explicitly requested USB access, install pyserial if needed with `python -m pip install -r requirements.txt` from the skill directory.
+
+For an explicit check when opening the panel, use `launch --brief --check-usb VID:PID` with the intended device's USB vendor and product IDs, each four hexadecimal digits. Only a single matching port qualifies for a temporary D1 firmware and D2 range query. The check releases any port it opens and sends no motion commands. Leave existing connections alone. Never broaden the search or try other ports automatically.
+
+Report `usb_check.status` (`verified`, `unavailable`, `ambiguous`, `busy`, `failed`, `connected` or `skipped`) separately from panel readiness. Include `usb_check.port`, `usb_check.firmware` and `usb_check.axes` when present. A successful temporary check does not establish a persistent connection or authorize calibration or playback.
+
+For a requested connection, use **OSR device** and the user's measured full L0 travel in millimeters. Both targets default to six axes. To limit playback to the vertical axis, select **L0 only** or set `l0_only` to true via `config`. A connected device must still report all six axes. If access is denied, identify the affected port and check whether another chat, controller or serial monitor holds it. Leave another session's connection under its user's control.
 
 Hardware starts in manual measurement mode. Let the user select **Center all axes** and **Finish calibration** in the panel. Use `--centered` on initial startup only if the user confirms all six calibrated midpoint positions. Wait for `device_connected` and `device_ready` with measurement inactive before automatic playback. A software serial test uses `start --hardware --port SIM`. The preview shows commanded coordinates. Physical output applies a bounded serial rate.
 
 ## Play or edit a program
 
-Read `mode`, `phase`, `l0_only`, `measurement.active`, current tracks and the opaque `ticket` from the latest `start` or `status`. Honor manual control and stops. For questions about playback or a decision to keep it, leave the program running and send no write.
+Read `mode`, `phase`, `l0_only`, `measurement.active`, current tracks and the opaque `ticket` from the latest full `status`. Honor manual control and stops. For questions about playback or a decision to keep it, leave the program running and send no write.
 
 Pass one serialized JSON object as a single argument or use `play -` or `edit -` to read UTF-8 JSON from stdin. The CLI handles stream IDs, generation and sealing for these actions.
 

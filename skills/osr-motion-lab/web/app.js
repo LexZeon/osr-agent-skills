@@ -3,6 +3,16 @@
   "use strict";
   const el = id => document.getElementById(id);
   const {t} = window.OSRLocale;
+  const panelId = window.crypto?.randomUUID?.();
+  const panelHeaders = panelId ? {"X-OSR-Panel": panelId} : undefined;
+  if (panelId) {
+    window.addEventListener("pagehide", () => {
+      void fetch("./api/panel-closed", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({panel_id: panelId}), keepalive: true,
+      }).catch(() => {});
+    });
+  }
   const axes = ["L0", "L1", "L2", "R0", "R1", "R2"];
   const definitions = [
     {track: "l0", axes: ["L0"], color: "#a6e5d1"},
@@ -160,6 +170,33 @@
     return "";
   }
 
+  const checkStatuses = new Set(["verified", "unavailable", "ambiguous", "busy", "failed", "connected", "skipped"]);
+  let lastCheckKey;
+  function renderUsbCheck(check) {
+    const note = el("device-usb-check");
+    const selected = devicePort.value === "auto" ? autoPort : devicePort.value;
+    const matched = selected && selected === check?.port && serialAvailable && !portsLoading &&
+      !portsError && portList.some(port => port.device === selected);
+    if (!checkStatuses.has(check?.status) ||
+        (["verified", "connected"].includes(check.status) && !matched)) {
+      note.hidden = true;
+      return;
+    }
+    note.hidden = false;
+    const language = window.OSRLocale.language;
+    const key = JSON.stringify([language, check]);
+    if (key === lastCheckKey) return;
+    lastCheckKey = key;
+    const date = new Date(check.checked_at * 1000);
+    const time = Number.isFinite(check.checked_at) && Number.isFinite(date.getTime())
+      ? date.toLocaleString(language === "zh" ? "zh-CN" : "en") : "";
+    const names = Array.isArray(check.axes) ? axes.filter(axis => check.axes.includes(axis)).join(" ") : "";
+    const details = [check.port, check.firmware, names].filter(item => typeof item === "string" && item);
+    setText(el("usb-check-heading"), [t("device.check.title"), time].filter(Boolean).join(" · "));
+    setText(el("usb-check-details"), details.join(" · "));
+    setText(el("usb-check-result"), t("device.check." + check.status));
+  }
+
   function renderDeviceConnection(state) {
     const hardware = state?.target === "hardware";
     const open = hardware && state.device_connected;
@@ -211,6 +248,7 @@
     const note = portsLoading ? t("device.ports.scanning") : portsError ? t("device.ports.failed") :
       serialAvailable === false ? t("device.ports.unavailable") : issue;
     setText(el("device-ports-status"), available ? note : "");
+    renderUsbCheck(available && !state.device_connected && !action ? state.usb_check : null);
     const feedback = el("device-feedback");
     feedback.hidden = !connectionError;
     let message = "";
@@ -679,7 +717,9 @@
     let delay = document.hidden ? 350 : 32;
     const atStart = sending ? -1 : editCounter;
     try {
-      const response = await fetch("./api/state", {cache: "no-store", signal: AbortSignal.timeout?.(3000)});
+      const response = await fetch("./api/state", {
+        headers: panelHeaders, cache: "no-store", signal: AbortSignal.timeout?.(3000),
+      });
       if (!response.ok) throw Error(String(response.status));
       const state = await response.json();
       if (atStart === editCounter && !sending) update(state);

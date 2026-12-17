@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 import webbrowser
 
-from hardware import HardwareSink, probe_device, serial_ports
+from hardware import HardwareSink, check_usb_device, probe_device, serial_ports, usb_pair
 from measurement import Measurement, coordinate
 from motion import AXES, MODULES, Cycle, Engine, validate_segment
 from thinking import read_thinking, write_thinking
@@ -30,7 +30,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 13
+HOST_VERSION = 14
 LOOPBACK = build_opener(ProxyHandler({}))
 
 
@@ -69,12 +69,44 @@ def serial_settings(path, port):
     return path
 
 
+class PanelPresence:
+    """Track browser tabs separately from the long-running host and CLI clients."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.tabs = {}
+        self.opening_until = 0
+
+    def update(self, panel_id=None, *, closed=False, claim=False, failed=False):
+        now = time.monotonic()
+        with self.lock:
+            # Hidden tabs can have their timers throttled for a full minute.
+            self.tabs = {key: seen for key, seen in self.tabs.items() if now - seen < 90}
+            if isinstance(panel_id, str) and 0 < len(panel_id) <= 64:
+                if closed:
+                    self.tabs.pop(panel_id, None)
+                elif panel_id in self.tabs or len(self.tabs) < 64:
+                    self.tabs[panel_id] = now
+                    self.opening_until = 0
+            if failed:
+                self.opening_until = 0
+            launch = claim and not self.tabs and now >= self.opening_until
+            if launch:
+                # Cover concurrent link messages while the browser starts.
+                self.opening_until = now + 8
+            return dict(panel_open=bool(self.tabs), launch_browser=launch)
+
+
 class Playback:
     def __init__(self, session, settings=None, hardware=None, *,
                  hardware_settings=None):
         self.lock = threading.RLock()
         self.session = session
         self.instance = secrets.token_hex(12)
+        self.panels = PanelPresence()
+        self.usb_check = None
+        self.usb_done = threading.Event()
+        self.usb_done.set()
         self.engine = Engine()
         self.hardware = hardware
         self.hardware_settings = hardware_settings
@@ -157,6 +189,8 @@ class Playback:
                 track_lengths={n: len(t) for n, t in cycle.tracks.items()} if cycle else {},
                 track_durations=cycle.durations() if cycle else {},
             )
+            if self.usb_check:
+                result["usb_check"] = self.usb_check.copy()
             if include_tracks:
                 result["ticket"] = self.ticket()
                 if cycle:
@@ -168,6 +202,7 @@ class Playback:
                                for axis, pos in self.positions.items()})
 
     def prepare_hardware(self, sink, measurement):
+        self.usb_check = None
         self.hardware = sink
         self.device_generation += 1
         self.positions = dict(sink.positions)
@@ -177,6 +212,29 @@ class Playback:
         measurement.active = True
         self.last_step_ms = round(FRAME_S * 1000)
         self.align_engine()
+
+    def check_usb(self, selector):
+        """An explicit read-only check must not pause an active program."""
+        usb_pair(selector)
+        with self.lock:
+            if self.closing or not self.connection_done.is_set() or not self.usb_done.is_set():
+                return dict(status="skipped", reason="in_progress")
+            if self.hardware:
+                if self.hardware.active and self.hardware.port != "SIM":
+                    return dict(status="connected", port=self.hardware.port,
+                                firmware=self.hardware.firmware, axes=list(AXES))
+                return dict(status="skipped", reason="existing_target")
+            if self.measurement.active:
+                return dict(status="skipped", reason="manual_measurement")
+            self.usb_done.clear()
+        try:
+            result = check_usb_device(selector)
+            result["checked_at"] = time.time()
+            with self.lock:
+                self.usb_check = result
+            return result.copy()
+        finally:
+            self.usb_done.set()
 
     def change_connection(self, data):
         if data == {"action": "disconnect"}:
@@ -203,7 +261,7 @@ class Playback:
         with self.lock:
             if self.closing:
                 raise ValueError("The preview is closing.")
-            if not self.connection_done.is_set():
+            if not self.connection_done.is_set() or not self.usb_done.is_set():
                 raise ValueError("A connection is already being checked.")
             if self.hardware and self.hardware.active:
                 raise ValueError("Disconnect the current device before connecting another.")
@@ -804,7 +862,11 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         path = location.path
         if path == "/api/state":
             detailed = parse_qs(location.query).get("tracks") == ["1"]
-            self.send_json(self.server.playback.state(include_tracks=detailed))
+            player = self.server.playback
+            presence = player.panels.update(self.headers.get("X-OSR-Panel"))
+            state = player.state(include_tracks=detailed)
+            state["panel_open"] = presence["panel_open"]
+            self.send_json(state)
         elif path == "/api/ping":
             self.send_json({"session": self.server.playback.session, "version": HOST_VERSION})
         elif path == "/api/ports":
@@ -829,6 +891,9 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             self.send_error(403)
             return
         action = api[5:]
+        if action in ("panel-claim", "panel-failed", "check-usb") and not trusted:
+            self.send_error(403)
+            return
         if self.headers.get_content_type() != "application/json":
             self.send_error(415)
             return
@@ -841,7 +906,15 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             if not 0 <= size <= MAX_COMMAND_BYTES:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(size))
-            if closing:
+            if action == "panel-closed":
+                result = self.server.playback.panels.update(payload["panel_id"], closed=True)
+            elif action == "panel-claim":
+                result = self.server.playback.panels.update(claim=True)
+            elif action == "panel-failed":
+                result = self.server.playback.panels.update(failed=True)
+            elif action == "check-usb":
+                result = self.server.playback.check_usb(payload["selector"])
+            elif closing:
                 self.server.playback.shutdown_hardware()
                 result = {"active": False}
             else:
@@ -905,6 +978,7 @@ def serve(session, descriptor, hardware=None):
             if hasattr(server, "playback"):
                 server.playback.shutdown_hardware()
                 server.playback.connection_done.wait()
+                server.playback.usb_done.wait()
             elif sink:
                 sink.close()
         finally:
@@ -934,7 +1008,7 @@ def request(meta, action="state", data=None):
     try:
         # Windows can take just over two seconds to report a refused local
         # connection. Allow that to complete before classifying a ping timeout.
-        timeout = {"connection": 12, "ping": 3}.get(action, 2)
+        timeout = {"connection": 12, "check-usb": 12, "ping": 3}.get(action, 2)
         with LOOPBACK.open(req, timeout=timeout) as reply:
             result = json.load(reply)
     except HTTPError as exc:
@@ -1125,8 +1199,8 @@ def panel_summary(state):
     """A fresh, small response for a link-only request, without program data."""
     if not state.get("active"):
         return {"active": False}
-    fields = ("active", "url", "panel_ready", "panel_error", "browser_opened",
-              "reused", "mode", "phase", "cycling", "l0_only", "frames")
+    fields = ("url", "active", "panel_ready", "panel_open", "panel_error",
+              "browser_opened", "reused", "mode", "phase", "cycling", "l0_only", "frames")
     summary = {key: state[key] for key in fields if key in state}
     summary["target"] = "serial_simulator" if state.get("port") == "SIM" else state["target"]
     if summary["target"] == "simulator":
@@ -1138,21 +1212,68 @@ def panel_summary(state):
             summary["device_error"] = state["device_error"]
     summary["physical_device_connected"] = bool(
         summary["target"] == "hardware" and state.get("device_connected"))
+    if state.get("usb_check"):
+        summary["usb_check"] = state["usb_check"]
     return summary
+
+
+def launch_panel(meta, state, open_browser, selector):
+    """Handle a repository link in one local call, without altering playback."""
+    state.pop("usb_check", None)
+    if not state.get("panel_ready"):
+        return state
+    if state.get("host_version", 0) < 14:
+        # A live legacy host can be controlling a device. Leave it in place.
+        if open_browser:
+            state["browser_opened"] = open_panel(state["url"])
+        if selector:
+            state["usb_check"] = dict(status="skipped", reason="older_host")
+        return state
+    claimed = open_browser is None and not state["panel_open"]
+    if claimed:
+        open_browser = request(meta, "panel-claim", {})["launch_browser"]
+    if open_browser:
+        state["browser_opened"] = open_panel(state["url"])
+        if claimed and not state["browser_opened"]:
+            request(meta, "panel-failed", {})
+    if selector:
+        try:
+            check = request(meta, "check-usb", {"selector": selector})
+            check.pop("url", None)
+        except (OSError, ValueError, HTTPException):
+            # USB is optional. The simulator and its live link are still usable.
+            check = dict(status="failed", reason="check_incomplete")
+    if state.get("browser_opened"):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if request(meta)["panel_open"]:
+                break
+            time.sleep(.1)
+    # The user may have changed controls while the browser or USB check started.
+    live = request(meta, "state?tracks=1")
+    live.pop("usb_check", None)
+    for field in ("panel_ready", "reused", "browser_opened"):
+        if field in state:
+            live[field] = state[field]
+    if selector:
+        live["usb_check"] = check
+    return live
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session",
                         help="Stable chat ID. Defaults to one panel for this installation.")
-    actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
+    actions = ("launch", "start", "status", "config", "measure", "segment", "seal", "cycle",
                "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve",
                "ports", "probe", "connect", "disconnect", "play", "edit")
     parser.add_argument("action", nargs="?", default="start", choices=actions)
     parser.add_argument("payload", nargs="?", default="{}",
                         help="JSON object or - to read UTF-8 JSON from stdin.")
     parser.add_argument("--brief", action="store_true",
-                        help="Only show live panel and playback details for start or status.")
+                        help="Only show live panel and playback details for launch, start or status.")
+    parser.add_argument("--check-usb", metavar="VID:PID",
+                        help="With launch, check one matching USB controller and release it.")
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--open", action="store_true", dest="open_browser",
                          help="Open the panel in the default browser (default for start).")
@@ -1164,8 +1285,14 @@ def main():
     parser.add_argument("--mm-total", type=float)
     parser.add_argument("--centered", action="store_true")
     args = parser.parse_args()
-    if args.brief and args.action not in ("start", "status"):
-        parser.error("--brief is only available for start and status.")
+    if args.brief and args.action not in ("launch", "start", "status"):
+        parser.error("--brief is only available for launch, start and status.")
+    if args.check_usb is not None:
+        if args.action != "launch":
+            parser.error("--check-usb requires launch.")
+        usb_pair(args.check_usb)
+    if args.action == "launch" and args.payload != "{}":
+        parser.error("launch does not accept motion or configuration data.")
     hardware = None
     if args.hardware:
         if args.action not in ("start", "serve"):
@@ -1189,7 +1316,7 @@ def main():
     if args.action == "serve":
         serve(args.session, descriptor, hardware)
         return
-    meta = (start(args.session, path, hardware) if args.action == "start"
+    meta = (start(args.session, path, hardware) if args.action in ("start", "launch")
             else running(descriptor, args.session))
     if args.action == "probe":
         result = probe_session(meta, args.port if args.port is not None else "auto")
@@ -1197,7 +1324,7 @@ def main():
         if args.action not in ("status", "close", "stop"):
             raise ValueError("Start the motion lab in this conversation first.")
         result = {"active": False}
-    elif args.action in ("start", "status"):
+    elif args.action in ("start", "launch", "status"):
         result = request(meta, "state?tracks=1")
     elif args.action == "connect":
         port = args.port if args.port is not None else "auto"
@@ -1206,7 +1333,7 @@ def main():
         result = request(meta, "connection", {"action": "disconnect"})
     else:
         result = request(meta, args.action, read_payload(args.payload))
-    if args.action == "start":
+    if args.action in ("start", "launch"):
         result["reused"] = meta.get("reused", False)
         try:
             verify_panel(result["url"])
@@ -1215,7 +1342,10 @@ def main():
             result["panel_ready"] = False
             result["panel_error"] = str(exc)
     launch = args.open_browser
-    if launch is None:
+    if args.action == "launch":
+        result = launch_panel(meta, result, launch, args.check_usb)
+        launch = False
+    elif launch is None:
         launch = args.action == "start" and not result["reused"]
     if launch and meta and args.action != "close" and result.get("panel_ready", True):
         result["browser_opened"] = open_panel(meta["url"] + "/")

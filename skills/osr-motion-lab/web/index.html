@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title data-i18n="page.title">OSR Motion Lab</title>
-  <link rel="stylesheet" href="./app.css?v=0.12.0">
-  <script defer src="./ui-strings.js?v=0.12.0"></script>
-  <script defer src="./runtime-strings.js?v=0.12.3"></script>
-  <script defer src="./locale.js?v=0.12.0"></script>
+  <link rel="stylesheet" href="./app.css?v=0.12.4">
+  <script defer src="./ui-strings.js?v=0.12.4"></script>
+  <script defer src="./runtime-strings.js?v=0.12.4"></script>
+  <script defer src="./locale.js?v=0.12.4"></script>
   <script defer src="./vendor/osr-emulator.js"></script>
-  <script defer src="./app.js?v=0.12.3"></script>
+  <script defer src="./app.js?v=0.12.4"></script>
 </head>
 <body>
   <main class="motion-page">
@@ -58,6 +58,11 @@
               <button id="device-refresh" class="quiet" type="button" disabled data-i18n="device.refresh">Refresh</button>
             </div>
             <p id="device-ports-status" class="device-note" role="status"></p>
+            <div id="device-usb-check" class="device-note" role="status" hidden>
+              <strong id="usb-check-heading"></strong>
+              <span id="usb-check-details"></span>
+              <span id="usb-check-result"></span>
+            </div>
             <label for="device-travel" data-i18n="device.travel">Measured L0 full travel</label>
             <div class="device-travel-row">
               <input id="device-travel" type="number" inputmode="decimal" step="any" required aria-describedby="device-travel-note" disabled>

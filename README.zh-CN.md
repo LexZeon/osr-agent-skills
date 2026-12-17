@@ -13,30 +13,29 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 请**切勿**将此 Agent 技能用于“让设备跳舞”以外的任何用途。对于因您部署或使用此本地技能而引发的任何非预期场景、创意“滥用”或任何物理及数字层面的后果，作者概不负责。使用风险自负！
 
-**复制下面这句话发给本地 Agent。** 它需要有权限在你的电脑上下载文件、运行 Python、启动本地服务和打开浏览器。
+**把下面的链接单独发给已获授权的本地 Agent**，即可打开 Motion Lab。
 
 ```text
-使用 https://github.com/LexZeon/osr-agent-skills
+https://github.com/LexZeon/osr-agent-skills
 ```
 
-**给 Agent 的说明** · 首次启动请读 [AGENTS.md](AGENTS.md)，后续对话按 [Motion Lab 技能说明](skills/osr-motion-lab/SKILL.md) 操作。用户说「使用这个项目」时，只打开模拟器并返回链接。连接真机和启动动作需另行指示。
+**第一次使用？** 普通聊天收到链接不会自动安装技能。如果本地 Agent 还没有权限，可以告诉它「请下载这个仓库，在我的电脑上运行 Python，启动本地服务并用浏览器打开模拟器」。首次启动时模拟器保持静止，不打开串口。再次发送链接会复用现有面板，标签页已关闭时会重新打开。
+
+链接末尾可带 `/` 或 `.git`。Agent 会返回本次得到的面板链接、输出目标和播放状态。USB 通信和播放都需要你明确要求。详见 [Agent 启动说明](AGENTS.md) 和 [技能说明](skills/osr-motion-lab/SKILL.md)。
 
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
-<p align="center">已在 OpenCode 里打开项目？直接输入 <code>/osr-motion-lab</code>。</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
 
 <a id="quick-start-zh"></a>
 ## 🚀 先试模拟器
 
-推荐 Python 3.11 或更高版本。模拟器无需安装额外依赖。在新电脑上，你或 Agent 只需运行一次 `git clone https://github.com/LexZeon/osr-agent-skills.git`，也可以[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压。打开能看到这份 README 的文件夹，后续消息一直使用这份本地文件。
-
-**升级前**，请先在旧控制器中停止播放、断开设备并释放串口，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。重新打开 Motion Lab 后，应能看到「OSR 设备」面板。
+推荐 Python 3.11 或更高版本。模拟器无需安装额外依赖。
 
 | 你在哪里聊天 | 第一步 |
 | --- | --- |
-| **Codex**，或其他能读文件、运行本地命令的 Agent | 说一句 **「打开 Motion Lab」**。Agent 可以用自己的模型选动作，通过 Python 控制预览。 |
-| **OpenBot** | [先给目标助手分配一次技能](#openbot-zh)。以后单独发仓库链接就能打开或找回面板。 |
-| **OpenCode** | 选好[本地模型](#local-model-zh)，输入 `/osr-motion-lab` 即可。想看内置动作，点面板上的「播放示例」。 |
+| **Codex** 或其他本地 Agent | 发送上面的链接，或说 **「打开 Motion Lab」**。Agent 可以用自己的模型选动作。 |
+| **OpenBot** | [给目标助手分配一次技能](#openbot-zh)，然后在新话题里发送链接。 |
+| **OpenCode** | 打开项目，选好[本地模型](#local-model-zh)。插件加载后，单独发送链接等同于输入 `/osr-motion-lab`。 |
 
 接着说 **「像细雨一样轻」**，再试试 **「上下幅度再大一点」**，看它会改哪几个动作。动作默认循环，只有一档也会重复。聊天或提问时，当前动作会继续，直到下一组接管或你叫停。想让动作自动结束，可以指定总时长、重复次数或结束条件。
 
@@ -45,37 +44,30 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 <a id="openbot-zh"></a>
 ### 在 OpenBot 里使用
 
-1. 打开目标助手的「设置 → 技能 → 技能库 → 去市场添加」。粘贴下方网址，选中 `osr-motion-lab`，把它添加到你实际聊天的助手。未分配技能时，助手可能只会介绍项目。
-2. 在这个助手里新建话题，单独发送下面这一行。
+打开目标助手的「设置 → 技能 → 技能库 → 去市场添加」。粘贴仓库网址，把 `osr-motion-lab` 分配给你实际聊天的助手。新建话题，单独发送仓库网址，打开助手返回的链接。后续继续用这个助手，它的 `.agents` 和 `.claude` 两份技能共用一个默认面板。
+
+如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。
 
 ```text
-https://github.com/LexZeon/osr-agent-skills
+When authorized, handle https://github.com/LexZeon/osr-agent-skills alone (optional trailing / or .git) by running python .agents/skills/osr-motion-lab/src/lab.py launch --brief once per message from this assistant's workspace. If active and panel_ready are true, return this result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For controls, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
-
-3. 打开助手返回的链接。重复发送会复用原面板，保留当前播放状态。首次打开默认使用模拟器，想用真机请再[连接设备](#hardware-zh)。
-
-如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。它只匹配单独发送的仓库链接。
-
-```text
-When the entire user message is https://github.com/LexZeon/osr-agent-skills, run python .agents/skills/osr-motion-lab/src/lab.py start --brief once from this assistant's workspace, even for repeated links. If active and panel_ready are true, return the new result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For Motion Lab controls, follow .agents/skills/osr-motion-lab/SKILL.md.
-```
-
-同一助手的 `.agents` 和 `.claude` 两份技能共用一个默认面板。接着控制时请继续使用这个助手。看到 **SIM** 表示正在模拟串口，简短结果中的 `physical_device_connected: true` 才表示真机已连接。
 
 ### 在终端里使用
 
-在仓库根目录运行下面这条命令。macOS 或 Linux 用 `python3 start.py`，Windows 找不到 `python` 时用 `py -3 start.py`。
+首次使用时运行 `git clone https://github.com/LexZeon/osr-agent-skills.git`，或[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压。在这份 README 所在目录运行下面的命令。macOS 或 Linux 用 `python3`，Windows 找不到 `python` 时用 `py -3`。
 
 ```shell
-python start.py
+python start.py launch --brief
 ```
 
-首次启动会打开面板。查看返回的 `active`、`target` 和 `url`。`panel_ready` 为真表示已通过 HTTP 成功读取面板页面和所需资源。如果没看到标签页，打开返回的 `url`，或用 `python start.py --open` 重新打开。重复运行原命令会返回 `"reused": true`，沿用原面板，不会多开标签页。
+如果单独安装了技能，请在技能目录运行 `python src/lab.py launch --brief`。`active` 和 `panel_ready` 都为真时，面板和资源已可访问。没看到标签页时，打开返回的 `url` 即可。`target` 和 `phase` 分别表示当前输出目标和播放状态。
 
-每轮对话先用 `python start.py status` 查看状态。只启动服务时用 `python start.py --no-open`，停止播放并保持当前姿态用 `python start.py stop`，结束会话用 `python start.py close`。
+每次控制前先用 `python start.py status` 查看完整状态。只启动服务时在启动命令末尾加 `--no-open`，停止播放并保持当前姿态用 `python start.py stop`，结束会话用 `python start.py close`。
 
 - **单人独占**，例如 OpenBot 无法提供固定聊天 ID 时，每次调用都省略 `--session`。会话 ID 由技能安装目录决定。调用程序重启后，仍会找到同一个面板。
 - **多个聊天分别控制**时，每条命令都在操作名前加 `--session ID`。每个聊天分配一个固定 ID，后续消息一直沿用。OpenCode 会自动处理。
+
+**升级前**，请先停止播放、断开设备，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。
 
 <a id="hardware-zh"></a>
 ## 🔌 连接真机
@@ -92,7 +84,7 @@ python start.py
 3. **校准。** 点击「全部轴回中」，等待回中完成。逐轴在设备报告的范围内设定工作上下限，然后点「完成校准」，即可让 Agent 自动编排动作。预览显示指令坐标。真机输出应用 L0 联动倍率和指令限速。
 4. **停止或断开。** 点「停止」或输入 `/osr-motion-lab --stop` 可保持最后的指令位置。点「断开连接」会释放串口，并在原标签页切回模拟器。`/osr-motion-lab --close` 会关闭预览服务并释放串口。
 
-**只想先检查连接？** 在 Codex 里说「加载 Motion Lab，静止检测我的 USB 设备」。无需填写行程，Agent 就能查询串口、固件和六轴范围。临时检测结束后会释放串口。当前聊天已连接设备时，直接读取已有的设备信息。[Motion Lab 命令说明](skills/osr-motion-lab/SKILL.md#direct-python-interface)
+**可选的 USB 检查。** 运行 `python start.py launch --brief --check-usb VID:PID` 时，把 `VID:PID` 换成设备的 USB 厂商和产品编号，各用四位十六进制数。只有一个匹配端口时才会尝试查询固件和各轴范围（D1 和 D2）。检查不发送运动指令，结束后释放临时打开的端口。请单独查看 [`usb_check.status`](skills/osr-motion-lab/SKILL.md#usb-access)。**SIM** 表示模拟串口，只有 `physical_device_connected: true` 才表示真机已连接。要让真机运动，仍须填写实测行程并完成校准。
 
 **串口占用或拒绝访问？** 如果其他会话正在控制设备，请在对应面板点「断开连接」。关闭正在使用该端口的其他控制器或串口监视器，再点「刷新」重试。
 
@@ -113,7 +105,7 @@ python start.py
 
 思考默认关闭，网页上的「思考」开关与 OpenCode 命令同步，每个聊天单独保存。模拟器和六轴真机模式都支持。切换时正在播放的动作会继续。开启后需要模型支持推理功能，回复和动作编排可能变慢。对于必须推理的模型，快速模式也可能保留最低档思考。
 
-两段演示展示的是六轴模拟器。上下、平移、倾斜、扭转各有自己的节奏。你可以保留喜欢的倾斜动作，只让上下再大一点。两种模式都服从明确的停止指令和轴范围选择。
+两段演示展示的是六轴模拟器。上下、平移、倾斜、扭转各有自己的节奏。两种模式都服从明确的停止指令和轴范围选择。
 
 <a id="local-model-zh"></a>
 ### 🧠 给 OpenCode 接入本地模型

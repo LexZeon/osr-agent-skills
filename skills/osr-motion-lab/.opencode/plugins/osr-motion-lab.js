@@ -10,8 +10,15 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
-const hostVersion = 13;
-const panelVersion = state => state.host_version >= hostVersion ? "v0.12.3" : "旧版预览";
+const repositoryURL = /^https:\/\/github\.com\/LexZeon\/osr-agent-skills(?:\.git)?\/?$/;
+function isRepositoryPrompt({prompt, role, metadata}) {
+  return typeof prompt?.text === "string" && repositoryURL.test(prompt.text.trim()) &&
+    [role, prompt.role, metadata?.role].every(value => value === undefined || value === "user") &&
+    !["assistant", "tool", "system", "synthetic"].includes(metadata?.source) &&
+    !prompt.files?.length && !prompt.agents?.length && !prompt.skills?.length;
+}
+const hostVersion = 14;
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.4" : "旧版预览";
 const targetLabel = state => state.target !== "hardware" ? "模拟器 · 未连接真机"
   : state.port === "SIM" ? "模拟串口 · 未连接真机"
   : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
@@ -185,6 +192,7 @@ export default {
     const chats = new Map();
     const lifetime = new AbortController();
     const commands = new Map();
+    const shortcuts = new Map();
     function create(id, record = {}) {
       const chat = { id, checkpoint: record.checkpoint || "", excluded: new Set(record.excluded), inputs: new Set(),
         latest: null, job: null, dispatch: null, ready: false, error: "", timing: null, submitted: 0, firstText: null, previewURL: null };
@@ -221,6 +229,7 @@ export default {
     async function forget(chat) {
       if (!chat) return;
       cancel(chat);
+      shortcuts.delete(chat.id);
       chats.delete(chat.id);
       await ctx.storage.remove(key(chat.id));
     }
@@ -384,7 +393,30 @@ export default {
         schedule(chat);
       });
     }
-    await ctx.session.hook("prompt", async ({ sessionID, messageID }) => {
+    // Match only the incoming user draft, never history, tool results or provider messages.
+    await ctx.session.hook("prompt", async event => {
+      const {sessionID, messageID} = event;
+      const previous = shortcuts.get(sessionID);
+      if (messageID && isRepositoryPrompt(event)) {
+        if (previous?.messageID === messageID) return previous.pending;
+        const active = chats.get(sessionID);
+        if (active) {
+          cancel(active);
+          active.latest = active.decision = active.requestID = null;
+        }
+        const pending = queueCommand({sessionID, prompt: {text: ""}}, messageID);
+        shortcuts.set(sessionID, {messageID, pending});
+        try { await pending; }
+        catch (error) {
+          if (shortcuts.get(sessionID)?.pending === pending) shortcuts.delete(sessionID);
+          throw error;
+        }
+        return;
+      }
+      if (previous) {
+        await previous.pending.catch(() => {});
+        shortcuts.delete(sessionID);
+      }
       const chat = chats.get(sessionID);
       if (!chat) return;
       cancel(chat);
@@ -441,6 +473,12 @@ export default {
     await ctx.session.hook("context", async event => {
       const chat = chats.get(event.sessionID);
       if (!chat) return;
+      // A prompt hook cannot consume the user turn. The command has already
+      // reported its result, so keep this turn out of tools and motion planning.
+      if (shortcuts.has(event.sessionID)) {
+        for (const name of Object.keys(event.tools)) delete event.tools[name];
+        return;
+      }
       const turnID = chat.latest;
       const [state, history] = await Promise.all([readPreview(chat), ctx.session.context({sessionID: chat.id})]);
       if (chat.latest !== turnID) return;
@@ -571,7 +609,7 @@ export default {
       }
     }
     void watch().catch(error => { if (!lifetime.signal.aborted) console.error("Motion lab events:", error.message); });
-    async function execute({ sessionID: id, prompt }) {
+    async function execute({ sessionID: id, prompt }, shortcutID) {
       const input = prompt.text.trim();
       const tokens = input ? input.split(/\s+/) : [];
       const tell = (description, text = description) => ctx.session.synthetic({ sessionID: id, description, text, resume: false });
@@ -617,25 +655,29 @@ export default {
       const options = parseStartOptions(tokens);
       let state = current;
       if (!current.active || current.host_version < hostVersion || options.hardware || !tokens.length) {
-        state = await runPython(python, join(root, "src", "lab.py"), id, ["start", "--open", ...options.launch]);
+        const args = tokens.length ? ["start", "--open", ...options.launch] : ["launch"];
+        state = await runPython(python, join(root, "src", "lab.py"), id, args);
       }
       if (state.host_version < 6) throw new Error("这个预览仍在运行旧版动作或手动测量。结束后再输入 /osr-motion-lab 更新。");
       if (state.panel_ready === false) throw new Error("面板资源检查失败，请使用完整的技能目录。" + state.panel_error);
+      if (!tokens.length && (!state.active || !state.panel_ready || state.session !== id || !state.url)) {
+        throw new Error("未能确认本聊天的 Motion Lab 面板，请重试。");
+      }
       const needsLink = state.browser_opened === false;
       if (!chats.has(id) || !current.active) {
         cancel(chat);
-        const previous = transcript(await ctx.session.context({ sessionID: id }));
+        const previous = shortcutID ? [] : transcript(await ctx.session.context({ sessionID: id }));
         // An empty local request loads the model while the user opens the preview.
         const recentModel = previous.findLast(message => message.model)?.model;
         const model = plannerModel(recentModel);
-        if (model) void fetch(plannerURL, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+        if (!shortcutID && model) void fetch(plannerURL, { method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model, messages: [], stream: false }),
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(90000)]),
         }).then(reply => reply.arrayBuffer()).catch(() => {});
-        const attached = create(id, { checkpoint: previous.at(-1)?.id || "" });
-        attached.previewURL = state.url;
+        const attached = create(id, { checkpoint: shortcutID || previous.at(-1)?.id || "" });
         await persist(attached);
       }
+      chats.get(id).previewURL = state.url;
       const {config, demo} = options;
       if (Object.keys(config).length || demo) {
         const attached = chats.get(id);
@@ -653,12 +695,16 @@ export default {
           state.measurement?.active ? "请在面板确认回中并完成校准。" : "可在此聊天直接发送下一句话。",
       ].filter(Boolean).join(" · "));
     }
-    await ctx.command.transform(editor => editor.add({ name: commandName, description: "打开 OSR 六轴控制面板，模拟或连接真机", async execute(input) {
+    async function queueCommand(input, shortcutID) {
       const id = input.sessionID;
-      const pending = Promise.resolve(commands.get(id)).catch(() => {}).then(() => execute(input));
+      const pending = Promise.resolve(commands.get(id)).catch(() => {}).then(() => execute(input, shortcutID));
       commands.set(id, pending);
       try { await pending; } finally { if (commands.get(id) === pending) commands.delete(id); }
-    } }));
+    }
+    await ctx.command.transform(editor => editor.add({
+      name: commandName, description: "打开 OSR 六轴控制面板，模拟或连接真机",
+      execute: input => queueCommand(input),
+    }));
     return () => {
       lifetime.abort();
       for (const chat of chats.values()) cancel(chat);

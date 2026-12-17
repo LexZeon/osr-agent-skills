@@ -141,6 +141,10 @@ button:focus-visible, input:focus-visible + span, input:focus-visible + i {
 #device-update-note { margin-top: 8px; }
 #device-ports-status { margin-bottom: 3px; }
 #device-ports-status:empty { display: none; }
+#device-usb-check { display: grid; gap: 3px; margin-bottom: 4px; padding-left: 9px; border-left: 2px solid #495661; }
+#usb-check-heading { color: #dce7ec; font-weight: 600; }
+#usb-check-details:empty { display: none; }
+#usb-check-result { color: #d0d9db; }
 #device-connect {
   min-height: 36px; margin-top: 3px; padding: 6px 8px;
   border: 1px solid #5a897c; border-radius: 7px; color: #d9f5ec;

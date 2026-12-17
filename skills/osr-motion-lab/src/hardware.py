@@ -90,7 +90,7 @@ def _serial_inventory():
             named.append(info.device)
         elif kind == "usb":
             usb.append(info.device)
-        ports.append(dict(device=info.device, description=info.description or "",
+        ports.append(dict(device=info.device, description=getattr(info, "description", "") or "",
                           likely=kind in ("controller", "usb")))
     return ports, named or usb
 
@@ -140,7 +140,10 @@ def _verify_version(link):
 
 
 def _open_serial(requested):
-    name = _resolve_port(requested)
+    return _open_resolved(_resolve_port(requested))
+
+
+def _open_resolved(name):
     # Windows serial ports are exclusively opened by pyserial. Request an
     # exclusive lock explicitly on POSIX as well.
     options = {} if os.name == "nt" else {"exclusive": True}
@@ -233,6 +236,44 @@ def probe_device(port):
                     device_connected=False, source="probe")
     finally:
         link.close()
+
+
+def usb_pair(value):
+    """Parse a user-selected USB vendor/product pair, never a generic port."""
+    if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{4}:[a-fA-F0-9]{4}", value):
+        raise ValueError("Use four hexadecimal digits each for VID:PID.")
+    return tuple(int(part, 16) for part in value.split(":"))
+
+
+def check_usb_device(selector):
+    """Check a single matching serial device, without falling back to other ports."""
+    vid, pid = usb_pair(selector)
+    if serial is None:
+        return dict(status="unavailable", reason="pyserial_missing")
+    try:
+        matches = [info.device for info in list_ports.comports()
+                   if getattr(info, "vid", None) == vid and getattr(info, "pid", None) == pid
+                   and _port_kind(info) != "other"]
+    except (OSError, ValueError):
+        return dict(status="failed", reason="enumeration")
+    if not matches:
+        return dict(status="unavailable", reason="no_match")
+    if len(matches) != 1:
+        return dict(status="ambiguous", matches=len(matches))
+    port = matches[0]
+    try:
+        # The VID:PID selection already resolved a physical device. Never
+        # replace it via a second, generic inventory or simulator alias.
+        link, firmware = _open_resolved(port)
+        try:
+            ranges = _axis_ranges(link)
+        finally:
+            link.close()
+    except (OSError, ValueError) as error:
+        if "busy or access was denied" in str(error):
+            return dict(status="busy", port=port)
+        return dict(status="failed", port=port, reason="handshake")
+    return dict(status="verified", port=port, firmware=firmware, axes=list(ranges))
 
 
 class HardwareSink:
