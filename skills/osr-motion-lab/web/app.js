@@ -24,6 +24,9 @@
   let autoPort;
   let portsRequested = false;
   let portsLoading = false;
+  let scanInFlight = false;
+  let nextPortScan = 0;
+  const portScanInterval = 3000;
   let portsError = false;
   let serialAvailable = null;
   let editCounter = 0;
@@ -195,10 +198,11 @@
     }
     devicePort.disabled = !editing || serialAvailable === false;
     deviceTravel.disabled = !editing || serialAvailable === false;
-    el("device-refresh").disabled = !editing || portsLoading;
+    el("device-refresh").disabled = !editing || scanInFlight;
     const issue = portSelectionIssue();
     const connect = el("device-connect");
-    connect.disabled = !editing || portsLoading || serialAvailable === false || Boolean(issue);
+    connect.disabled = !editing || !portsRequested || portsLoading || portsError ||
+      serialAvailable === false || Boolean(issue);
     setText(connect, t(action === "connect" ? "device.connectingButton" : "device.connect"));
     const disconnect = el("device-disconnect");
     disconnect.disabled = !editing;
@@ -217,29 +221,50 @@
     setText(feedback, message);
   }
 
-  async function refreshDevicePorts() {
-    if (portsLoading) return;
-    portsRequested = portsLoading = true;
-    portsError = false;
-    connectionError = null;
+  function canScanPorts() {
+    return lastState?.host_version >= 8 && !disconnected && !document.hidden &&
+      !lastState.device_connected && !lastState.device_connecting && !connectionAction && !sending;
+  }
+
+  async function refreshDevicePorts(background = false) {
+    if (scanInFlight || !canScanPorts()) return;
+    const {session, device_generation: generation} = lastState;
+    const current = () => canScanPorts() && lastState.session === session &&
+      lastState.device_generation === generation;
+    scanInFlight = true;
+    portsLoading = !background;
+    nextPortScan = performance.now() + portScanInterval;
+    if (!background) connectionError = null;
     renderDeviceConnection(lastState);
     try {
       const response = await fetch("./api/ports", {cache: "no-store", signal: AbortSignal.timeout?.(8000)});
       if (!response.ok) throw Error(String(response.status));
       const body = await response.json();
+      if (!current()) return;
       if (!Array.isArray(body?.ports)) throw Error(t("error.response"));
-      serialAvailable = body.serial_available !== false;
-      portList = body.ports.filter(port => typeof port?.device === "string" && port.device);
-      autoPort = body.auto_port;
-      if (autoPort === undefined) {
-        const candidates = portList.filter(port => port.likely);
-        if (candidates.length === 1) autoPort = candidates[0].device;
+      const ports = body.ports.filter(port => typeof port?.device === "string" && port.device);
+      let automatic = body.auto_port;
+      if (automatic === undefined) {
+        const candidates = ports.filter(port => port.likely);
+        automatic = candidates.length === 1 ? candidates[0].device : null;
       }
-      renderPortOptions();
+      const changed = !portsRequested || automatic !== autoPort ||
+        JSON.stringify(ports) !== JSON.stringify(portList);
+      portsRequested = true;
+      portsError = false;
+      serialAvailable = body.serial_available !== false;
+      if (changed) {
+        portList = ports;
+        autoPort = automatic;
+        renderPortOptions();
+        if (["device.ports.empty", "device.portMissing", "device.portAmbiguous"].includes(connectionError?.key)) {
+          connectionError = null;
+        }
+      }
     } catch {
-      portsError = true;
+      if (current()) portsError = true;
     } finally {
-      portsLoading = false;
+      scanInFlight = portsLoading = false;
       renderDeviceConnection(lastState);
     }
   }
@@ -275,7 +300,10 @@
     }
   }
 
-  el("device-refresh").addEventListener("click", refreshDevicePorts);
+  el("device-refresh").addEventListener("click", () => refreshDevicePorts());
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) nextPortScan = 0;
+  });
   devicePort.addEventListener("change", () => {
     connectionError = null;
     renderDeviceConnection(lastState);
@@ -564,8 +592,10 @@
     renderDeviceConnection(state);
     if (!sending) applyControls(state);
     lastState = state;
-    if (state.host_version >= 8 && !state.device_connecting && !state.device_connected && !portsRequested) {
-      void refreshDevicePorts();
+    // Enumerate only. A newly visible USB port never starts a connection or playback.
+    if (newOutput) nextPortScan = 0;
+    if (now >= nextPortScan && canScanPorts()) {
+      void refreshDevicePorts(portsRequested);
     }
   }
 

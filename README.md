@@ -89,7 +89,7 @@ Check `python start.py status` before each turn. Use `python start.py --no-open`
    python -m pip install -r skills/osr-motion-lab/requirements.txt
    ```
 
-2. **Connect from the preview.** Power the device according to its instructions and plug in the USB data cable. In Codex, ask the agent to open Motion Lab in this chat. In OpenCode, enter `/osr-motion-lab`. In **OSR device**, click **Refresh**, select **Auto detect** or your USB serial port, and enter **Measured L0 full travel** in millimeters. Click **Connect OSR** to check the firmware and six-axis ranges and enter measurement mode.
+2. **Connect from the preview.** Power the device according to its instructions and plug in the USB data cable. In Codex, ask the agent to open Motion Lab in this chat. In OpenCode, enter `/osr-motion-lab`. While the panel is visible and disconnected, **OSR device** refreshes its port list every three seconds. Select **Auto detect** or your USB serial port and enter **Measured L0 full travel** in millimeters. Click **Connect OSR** to check the firmware and six-axis ranges and enter measurement mode. A returning USB port never triggers reconnection or playback.
 3. **Calibrate.** Click **Center all axes** and wait for the centering sequence. Set the working limits within each device-reported range, then click **Finish calibration** to allow automatic motion. The preview displays commanded positions. Live output uses the L0 coupling and bounded command rate.
 4. **Stop or disconnect.** **Stop** (or `/osr-motion-lab --stop`) holds the last commanded pose. **Disconnect** releases the serial port and returns to the simulator in the same tab. `/osr-motion-lab --close` closes the preview host and releases its port.
 

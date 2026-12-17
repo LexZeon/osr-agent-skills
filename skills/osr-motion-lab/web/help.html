@@ -81,12 +81,12 @@
     <section aria-labelledby="connection">
       <h2 id="connection"><span data-language-section="en">Connect a USB device</span><span data-language-section="zh" lang="zh-CN" hidden>连接 USB 设备</span></h2>
       <div data-language-section="en">
-        <p>Plug in your device and open the <strong>OSR device</strong> panel. Refresh the serial port list and choose a port, or use automatic detection. Enter your measured full L0 travel in millimeters and choose <strong>Connect OSR</strong>. The controller must report firmware and all six position axes over TCode at 115200 baud.</p>
+        <p>Plug in your device and open the <strong>OSR device</strong> panel. While this tab is visible and disconnected, the port list refreshes every three seconds. A returning port never starts motion or reconnects automatically. Enter your measured full L0 travel in millimeters and choose <strong>Connect OSR</strong>. The controller must report firmware and all six position axes over TCode at 115200 baud.</p>
         <p><strong>Auto detect</strong> shows the candidate port. If there are several candidates, select the device’s port. If the port is busy, disconnect it in the other controller or preview before retrying.</p>
         <p>Check the firmware and device ranges in the panel. Use <strong>Center all axes</strong> to begin calibration. To release the serial port and return to the simulator in this tab, choose <strong>Disconnect</strong>.</p>
       </div>
       <div data-language-section="zh" lang="zh-CN" hidden>
-        <p>用 USB 数据线接上设备，打开「OSR 设备」面板。刷新串口列表，选定端口或使用自动识别，填入 L0 实测满行程（毫米），再点「连接 OSR」。控制器需以 115200 波特率通过 TCode 报告固件和全部六个位置轴。</p>
+        <p>用 USB 数据线接上设备，打开「OSR 设备」面板。页面可见且尚未连接设备时，串口列表每 3 秒自动刷新。端口恢复后不会自动重连或启动运动。填入 L0 实测满行程（毫米），再点「连接 OSR」。控制器需以 115200 波特率通过 TCode 报告固件和全部六个位置轴。</p>
         <p>「自动识别」会显示候选串口。若有多个候选，请在列表中选择设备对应的串口。若串口被占用，请先在其他控制器或预览中断开它，再重试。</p>
         <p>连接后可在面板查看固件和设备报告的范围。点击「全部轴回中」开始校准。点击「断开连接」会释放串口，并在当前标签页回到模拟器。</p>
       </div>
