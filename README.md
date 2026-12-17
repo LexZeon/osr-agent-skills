@@ -14,8 +14,14 @@ Motion Lab is an agent skill for embodied AI research. It lets an agent use the 
 Please **DO NOT** use this Agent Skill for any purposes other than making your devices dance. The author takes no responsibility for any unintended scenarios, creative misuses, or physical/digital consequences resulting from how you choose to deploy this local skill. Use at your own risk!
 
 
+**Paste this into a local agent** with permission to download files, run Python 3, start a local server and open your browser.
+
+```text
+Get https://github.com/LexZeon/osr-agent-skills locally, read skills/osr-motion-lab/SKILL.md, open only the simulator, verify it and give me a clickable link.
+```
+
 <p align="center"><a href="#hardware"><b>🔌 Connect a real device</b></a> · <a href="#quick-start">Try the simulator</a> · <a href="https://lexzeon.github.io/osr-agent-skills/"><b>▶ Watch the demo · 2:47</b></a></p>
-<p align="center">In Codex, ask it to load <code>osr-motion-lab</code> and open the preview. In OpenCode, type <code>/osr-motion-lab</code>.</p>
+<p align="center">Already in the project in OpenCode? Type <code>/osr-motion-lab</code>.</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/"><img src="docs/cover-en.jpg" alt="Watch the chat alongside the live SR6 simulator and its motion traces" width="720"></a></p>
 
 <a id="quick-start"></a>

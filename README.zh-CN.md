@@ -13,8 +13,14 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 请**切勿**将此 Agent 技能用于“让设备跳舞”以外的任何用途。对于因您部署或使用此本地技能而引发的任何非预期场景、创意“滥用”或任何物理及数字层面的后果，作者概不负责。使用风险自负！
 
+**复制下面这句话发给本地 Agent。** 它需要有权限在你的电脑上下载文件、运行 Python 3、启动本地服务和打开浏览器。
+
+```text
+把 https://github.com/LexZeon/osr-agent-skills 下载到本地，读取 skills/osr-motion-lab/SKILL.md，只打开模拟器，验证可以访问后发我可点击的链接。
+```
+
 <p align="center"><a href="#hardware-zh"><b>🔌 连接真机</b></a> · <a href="#quick-start-zh">试用模拟器</a> · <a href="https://lexzeon.github.io/osr-agent-skills/zh/"><b>▶ 看中文版演示 · 1 分 23 秒</b></a></p>
-<p align="center">在 Codex 里说「加载 <code>osr-motion-lab</code>，打开模拟器」。在 OpenCode 里直接输入 <code>/osr-motion-lab</code>。</p>
+<p align="center">已在 OpenCode 里打开项目？直接输入 <code>/osr-motion-lab</code>。</p>
 <p align="center"><a href="https://lexzeon.github.io/osr-agent-skills/zh/"><img src="docs/cover-zh.jpg" alt="点击观看中文版演示，对照聊天消息、六轴模拟器和实时动作轨迹" width="720"></a></p>
 
 <a id="quick-start-zh"></a>
