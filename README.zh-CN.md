@@ -30,18 +30,39 @@ Motion Lab 是一个用于具身智能研究的 Agent 技能。Agent 根据你�
 
 推荐 Python 3.11 或更高版本。模拟器无需安装额外依赖。在新电脑上，你或 Agent 只需运行一次 `git clone https://github.com/LexZeon/osr-agent-skills.git`，也可以[下载源码 ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) 并解压。打开能看到这份 README 的文件夹，后续消息一直使用这份本地文件。
 
-**升级到 v0.12.1 前**，请先在旧控制器中停止播放、断开设备并释放串口，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。重新打开 Motion Lab 后，应能看到「OSR 设备」面板。
+**升级前**，请先在旧控制器中停止播放、断开设备并释放串口，再关闭旧预览和控制器。让 Agent 打开解压后的[新版目录](https://github.com/LexZeon/osr-agent-skills/releases/latest)。如果单独安装过技能，请替换 `osr-motion-lab`，移除旧的单轴技能。重新打开 Motion Lab 后，应能看到「OSR 设备」面板。
 
 | 你在哪里聊天 | 第一步 |
 | --- | --- |
 | **Codex**，或其他能读文件、运行本地命令的 Agent | 说一句 **「打开 Motion Lab」**。Agent 可以用自己的模型选动作，通过 Python 控制预览。 |
+| **OpenBot** | [先给目标助手分配一次技能](#openbot-zh)。以后单独发仓库链接就能打开或找回面板。 |
 | **OpenCode** | 选好[本地模型](#local-model-zh)，输入 `/osr-motion-lab` 即可。想看内置动作，点面板上的「播放示例」。 |
 
 接着说 **「像细雨一样轻」**，再试试 **「上下幅度再大一点」**，看它会改哪几个动作。动作默认循环，只有一档也会重复。聊天或提问时，当前动作会继续，直到下一组接管或你叫停。想让动作自动结束，可以指定总时长、重复次数或结束条件。
 
 用模拟器顶部的语言菜单可以切换 English 和中文，预览和帮助页都会记住你的选择。聊天时仍然可以用你喜欢的语言。
 
-### 在终端或 OpenBot 里使用
+<a id="openbot-zh"></a>
+### 在 OpenBot 里使用
+
+1. 打开目标助手的「设置 → 技能 → 技能库 → 去市场添加」。粘贴下方网址，选中 `osr-motion-lab`，把它添加到你实际聊天的助手。未分配技能时，助手可能只会介绍项目。
+2. 在这个助手里新建话题，单独发送下面这一行。
+
+```text
+https://github.com/LexZeon/osr-agent-skills
+```
+
+3. 打开助手返回的链接。重复发送会复用原面板，保留当前播放状态。首次打开默认使用模拟器，想用真机请再[连接设备](#hardware-zh)。
+
+如果模型跳过了技能，或沿用之前的状态，可以把下面这条规则加到**这个助手的「指令」**里。它只匹配单独发送的仓库链接。
+
+```text
+When the entire user message is https://github.com/LexZeon/osr-agent-skills, run python .agents/skills/osr-motion-lab/src/lab.py start --brief once from this assistant's workspace, even for repeated links. If active and panel_ready are true, return the new result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For Motion Lab controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+```
+
+同一助手的 `.agents` 和 `.claude` 两份技能共用一个默认面板。接着控制时请继续使用这个助手。看到 **SIM** 表示正在模拟串口，简短结果中的 `physical_device_connected: true` 才表示真机已连接。
+
+### 在终端里使用
 
 在仓库根目录运行下面这条命令。macOS 或 Linux 用 `python3 start.py`，Windows 找不到 `python` 时用 `py -3 start.py`。
 

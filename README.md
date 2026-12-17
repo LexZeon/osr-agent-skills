@@ -31,18 +31,39 @@ Use https://github.com/LexZeon/osr-agent-skills
 
 We recommend Python 3.11 or later. The simulator needs no extra packages. On a new computer, you or your agent can run `git clone https://github.com/LexZeon/osr-agent-skills.git` or extract the [source ZIP](https://github.com/LexZeon/osr-agent-skills/archive/refs/heads/main.zip) once. Open the folder containing this README and keep using it across messages.
 
-**Upgrading to v0.12.1?** Stop playback in the old controller, disconnect the device to release the serial port, then close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill. Reopen Motion Lab and look for **OSR device**.
+**Upgrading?** Stop playback in the old controller, disconnect the device to release the serial port, then close the old preview and controller. Open the extracted [new release](https://github.com/LexZeon/osr-agent-skills/releases/latest) in your agent. If you installed skills separately, replace `osr-motion-lab` and remove the obsolete single-axis skill. Reopen Motion Lab and look for **OSR device**.
 
 | Where you chat | What to do first |
 | --- | --- |
 | **Codex** or another agent that can read files and run local commands | Ask it to **open Motion Lab**. It can use its own model and the Python interface. |
+| **OpenBot** | [Assign the skill to your assistant once](#openbot). Then send just the repository URL to open or find its panel. |
 | **OpenCode** | Select your [local chat model](#local-model) and enter `/osr-motion-lab`. To try built-in motion, click **Play demo** in the panel. |
 
 Now say **“Like gentle rain.”** Then try **“More up and down.”** Watch which parts change. Motion loops by default, even with one preset. You can ask questions while it plays. The loop continues until you stop it or a new plan takes over. For a finite sequence, specify a total duration, a repetition count or an ending.
 
 Use the language selector at the top of the simulator to switch between English and 中文. The preview and its help page remember your choice. You can keep chatting with the agent in either language.
 
-### From a terminal or OpenBot
+<a id="openbot"></a>
+### OpenBot
+
+1. Open the assistant's **Skills** settings. In the skill marketplace, paste the URL below, select `osr-motion-lab` and assign it to the assistant you plan to chat with. An unconfigured assistant may just summarize the repository.
+2. Start a new topic with that assistant and send this line by itself.
+
+```text
+https://github.com/LexZeon/osr-agent-skills
+```
+
+3. Open the returned link. Repeating the URL reuses the panel and preserves playback. The shortcut leaves USB disconnected on first launch. [Connect a device](#hardware) separately.
+
+If your model skips the skill or quotes an old status, add this rule to **that assistant's instructions**. It applies only to this exact message.
+
+```text
+When the entire user message is https://github.com/LexZeon/osr-agent-skills, run python .agents/skills/osr-motion-lab/src/lab.py start --brief once from this assistant's workspace, even for repeated links. If active and panel_ready are true, return the new result's clickable URL, target and phase in the user's language. Otherwise report the error. Leave USB and playback unchanged. For Motion Lab controls, follow .agents/skills/osr-motion-lab/SKILL.md.
+```
+
+The two OpenBot skill folders under `.agents` and `.claude` share one default panel per assistant. Keep using that assistant for follow-up requests. If you see **SIM**, the serial connection is simulated. Only `physical_device_connected: true` in the brief result indicates an open physical connection.
+
+### From a terminal
 
 Run this from the repository root. Use `python3 start.py` on macOS or Linux, or `py -3 start.py` if Windows cannot find `python`.
 

@@ -102,7 +102,8 @@ class HardwarePlaybackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             player.command("measure", dict(target, high=6000))
         self.assertEqual(self.sink.ranges["L1"], (3000, 8000))
-        persisted = json.loads((self.root / "hardware-measurement.json").read_text())
+        self.assertFalse((self.root / "hardware-measurement.json").exists())
+        persisted = json.loads((self.root / "sim-serial-measurement.json").read_text())
         self.assertEqual(persisted["limits"]["L1"], [3000, 8000])
         player.command("measure", {"action": "exit"})
         player.command("demo", {})
@@ -120,6 +121,42 @@ class HardwarePlaybackTest(unittest.TestCase):
         self.assertEqual(len(self.sink.link.frames), stopped)
         player.close_hardware()
         self.assertFalse(self.sink.active)
+
+    def test_agent_cycle_keeps_sending_all_six_axes_after_vertical_edit(self):
+        player = self.player()
+        ready = player.command("measure", {"action": "exit"})
+        program = dict(
+            ticket=ready["ticket"],
+            l0=dict(low=.42, high=.58, up_hz=.5, down_hz=.4, accel=.3, decel=.3),
+            move=dict(x=.13, y=.12, hz=.27, dir=1),
+            tilt=dict(x=.13, y=.12, hz=.27, dir=-1, link="independent"),
+            twist=dict(amp=.17, hz=.31, dir=1, link="independent"),
+        )
+        initial = player.command("play", program)
+        axes = ("L0", "L1", "L2", "R0", "R1", "R2")
+        for window in range(3):
+            if window == 1:
+                player.command("edit", dict(ticket=player.state()["ticket"],
+                                            edits={"l0": {"low": .4, "high": .6}}))
+            values = {axis: set() for axis in axes}
+            self.sink.link.frames.clear()
+            for _ in range(400):
+                self.advance(player, .1)
+            for packet in self.sink.link.frames:
+                fields = packet.decode("ascii").split()
+                self.assertEqual(tuple(field[:2] for field in fields), axes)
+                for field in fields:
+                    values[field[:2]].add(int(field[2:6]))
+            for axis in axes:
+                self.assertGreater(len(values[axis]), 1, axis)
+            state = player.state()
+            self.assertTrue(state["cycling"])
+            self.assertFalse(state["l0_only"])
+            self.assertEqual(state["stream_id"], initial["stream_id"])
+        player.command("stop", {})
+        last = player.state()["frames"]
+        self.advance(player, 5)
+        self.assertEqual(player.state()["frames"], last)
 
     def test_serial_failure_latches_closed(self):
         player = self.player()
@@ -429,7 +466,9 @@ class HardwarePlaybackTest(unittest.TestCase):
         self.assertTrue(attached["measurement"]["active"])
         self.assertEqual(attached["measurement"]["limits"]["L1"], [2000, 8000])
         self.assertEqual(attached["frames"], 0)
-        cached = command("probe")
+        self.assertIn("different device", command("probe", okay=False))
+        self.assertIn("changing ports", command("start", "--hardware", okay=False))
+        cached = command("probe", "--port", "SIM")
         self.assertEqual(cached["source"], "session")
         self.assertTrue(cached["device_connected"])
         for key in ("url", "port", "firmware", "device_ranges"):

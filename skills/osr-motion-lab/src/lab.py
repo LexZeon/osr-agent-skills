@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -29,7 +30,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 FRAME_S = 0.025
 MAX_SEGMENTS = 32
 MAX_COMMAND_BYTES = 512 * 1024
-HOST_VERSION = 12
+HOST_VERSION = 13
 LOOPBACK = build_opener(ProxyHandler({}))
 
 
@@ -61,6 +62,13 @@ def generation(value):
     return value
 
 
+def serial_settings(path, port):
+    """Keep software serial calibration separate from physical device limits."""
+    if path is not None and port.strip().casefold() == "sim":
+        return path.with_name("sim-serial-measurement.json")
+    return path
+
+
 class Playback:
     def __init__(self, session, settings=None, hardware=None, *,
                  hardware_settings=None):
@@ -86,7 +94,8 @@ class Playback:
         self.mode = "semantic"
         self.l0_only = False
         if hardware:
-            self.prepare_hardware(hardware, Measurement(self.hardware_settings))
+            settings = serial_settings(self.hardware_settings, hardware.port)
+            self.prepare_hardware(hardware, Measurement(settings))
         self.revision = self.frames = self.control_revision = 0
         self.phase = "measuring" if hardware else "waiting"
         self.stream_id = None
@@ -202,8 +211,9 @@ class Playback:
             self.connection_done.clear()
         sink = None
         try:
-            measurement = Measurement(self.hardware_settings)
-            saved = self.hardware_settings and self.hardware_settings.is_file()
+            settings = serial_settings(self.hardware_settings, port)
+            measurement = Measurement(settings)
+            saved = settings and settings.is_file()
             limits = measurement.limits if saved else None
             try:
                 sink = HardwareSink.open(port.strip(), travel, limits=limits)
@@ -670,18 +680,40 @@ class Playback:
                 self.first_frame_at = time.time()
 
 
+def _installation_id(package):
+    path = os.path.normcase(str(package))
+    return "panel-" + hashlib.sha256(path.encode()).hexdigest()[:24]
+
+
 def installed_session():
-    """Give single-user launchers a stable identity across short-lived calls."""
-    package = os.path.normcase(str(Path(__file__).resolve().parents[1]))
-    return "panel-" + hashlib.sha256(package.encode()).hexdigest()[:24]
+    """Share one default only for OpenBot's two copies in the same workspace."""
+    package = Path(__file__).resolve().parents[1]
+    workspace = package.parent.parent.parent
+    primary = workspace / ".agents" / "skills" / "osr-motion-lab"
+    mirror = workspace / ".claude" / "skills" / "osr-motion-lab"
+    if (package not in (primary, mirror) or not (workspace / ".openbot").is_dir()
+            or not all(root.resolve() == root and (root / "SKILL.md").is_file()
+                       and (root / "src" / "lab.py").is_file()
+                       for root in (primary, mirror))):
+        return _installation_id(package)
+
+    canonical, legacy = _installation_id(primary), _installation_id(mirror)
+    # An older release may still own a device under the mirror's previous ID.
+    # Require an explicit choice instead of redirecting commands to another host.
+    if running(session_dir(legacy, create=False) / "preview.json", legacy):
+        raise ValueError("An older .claude panel is still running in this OpenBot "
+                         f"workspace. Use --session {legacy} for that panel or "
+                         f"--session {canonical} for .agents.")
+    return canonical
 
 
-def session_dir(session):
+def session_dir(session, *, create=True):
     if not session or len(session) > 256:
         raise ValueError("Invalid session ID")
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home()/".cache")
     path = base / "osr-motion-lab" / hashlib.sha256(session.encode()).hexdigest()[:32]
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
@@ -850,7 +882,8 @@ def serve(session, descriptor, hardware=None):
         settings = descriptor.with_name("measurement.json")
         hardware_settings = descriptor.with_name("hardware-measurement.json")
         if hardware:
-            limits = Measurement(hardware_settings).limits if hardware_settings.is_file() else None
+            saved = serial_settings(hardware_settings, hardware["port"])
+            limits = Measurement(saved).limits if saved.is_file() else None
             sink = HardwareSink.open(**hardware, limits=limits)
         server.playback = Playback(
             session, settings, sink, hardware_settings=hardware_settings,
@@ -881,10 +914,17 @@ def serve(session, descriptor, hardware=None):
 
 
 def read_descriptor(path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    # Windows may briefly deny reads as the new host publishes preview.json.
+    # A busy descriptor must never be interpreted as a missing session.
+    for attempt in range(5):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return None
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(.025 * (attempt + 1))
 
 
 def request(meta, action="state", data=None):
@@ -892,8 +932,10 @@ def request(meta, action="state", data=None):
     req = Request(meta["url"]+"/api/"+action, headers=headers,
                   data=None if data is None else json.dumps(data).encode())
     try:
-        # A new USB connection may need the full D1 and D2 query windows.
-        with LOOPBACK.open(req, timeout=12 if action == "connection" else 2) as reply:
+        # Windows can take just over two seconds to report a refused local
+        # connection. Allow that to complete before classifying a ping timeout.
+        timeout = {"connection": 12, "ping": 3}.get(action, 2)
+        with LOOPBACK.open(req, timeout=timeout) as reply:
             result = json.load(reply)
     except HTTPError as exc:
         message = exc.read().decode(errors="replace")
@@ -907,22 +949,46 @@ def request(meta, action="state", data=None):
 
 
 def running(descriptor, session):
-    meta = read_descriptor(descriptor)
-    if (not isinstance(meta, dict) or meta.get("session") != session
-            or not str(meta.get("url", "")).startswith("http://127.0.0.1:")):
-        return None
-    try:
-        if request(meta, "ping").get("session") == session:
-            return meta
-    except (OSError, ValueError, KeyError):
-        pass
-    return None
+    """Only allow a replacement when the previous panel is absent or stale."""
+    for attempt in range(2):
+        meta = read_descriptor(descriptor)
+        if (not isinstance(meta, dict) or meta.get("session") != session
+                or not isinstance(meta.get("key"), str)):
+            return None
+        url = meta.get("url")
+        if not isinstance(url, str) or not url.startswith("http://127.0.0.1:"):
+            return None
+        try:
+            port = urlsplit(url).port
+        except ValueError:
+            return None
+        if not port or url != f"http://127.0.0.1:{port}":
+            return None
+        try:
+            reply = request(meta, "ping")
+            return meta if reply.get("session") == session else None
+        except (OSError, HTTPException, ValueError, TypeError) as exc:
+            if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+                return None
+            # A slow panel may still be playing or holding the serial port.
+            # Re-read its descriptor in case a concurrent shutdown finished.
+            if attempt:
+                raise ValueError("Could not verify the existing Motion Lab panel. "
+                                 "Retry in a moment.") from exc
+            time.sleep(.1)
+
+
+def matches_port(requested, connected):
+    """Auto selects physical devices. SIM always requires explicit selection."""
+    requested, connected = requested.strip().casefold(), connected.casefold()
+    return requested == connected or (requested == "auto" and connected != "sim")
 
 
 def start(session, path, hardware=None):
     descriptor = path / "preview.json"
     with launch_lock(path / "launch.lock"):
         meta = running(descriptor, session)
+        prior_url = meta["url"] if meta else None
         env = os.environ.copy()
         if meta:
             meta["reused"] = True
@@ -940,7 +1006,7 @@ def start(session, path, hardware=None):
             if existing_hardware:
                 if hardware:
                     port = hardware["port"]
-                    if port.casefold() not in ("auto", str(snapshot["port"]).casefold()):
+                    if not matches_port(port, snapshot["port"]):
                         raise ValueError("Close the current hardware connection before changing ports.")
                     mm_total = hardware["mm_total"]
                     if mm_total is not None and mm_total != snapshot.get("mm_total"):
@@ -981,6 +1047,9 @@ def start(session, path, hardware=None):
         for _ in range(150 if hardware else 50):
             meta = running(descriptor, session)
             if meta:
+                # Replacing an idle host on its previous URL keeps the tab.
+                if meta["url"] == prior_url:
+                    meta["reused"] = True
                 return meta
             if host.poll() is not None:
                 break
@@ -997,9 +1066,7 @@ def start(session, path, hardware=None):
 def connect_preview(meta, port, travel):
     current = request(meta)
     if current.get("device_connected"):
-        same = port.casefold() == current["port"].casefold()
-        if port.casefold() == "auto" and current["port"].casefold() != "sim":
-            same = True
+        same = matches_port(port, current["port"])
         if same and (travel is None or travel == current["mm_total"]):
             return dict(current, reused=True)
         raise ValueError("Disconnect the current device before changing port or travel.")
@@ -1016,7 +1083,7 @@ def probe_session(meta, port):
         if current.get("device_connecting"):
             raise ValueError("A connection is already being checked.")
         if current.get("device_connected"):
-            if port.casefold() not in ("auto", current["port"].casefold()):
+            if not matches_port(port, current["port"]):
                 raise ValueError("This preview is already connected to a different device.")
             return dict(port=current["port"], firmware=current["firmware"],
                         device_ranges=current["device_ranges"], device_connected=True,
@@ -1054,9 +1121,29 @@ def read_payload(value):
     return json.loads(value)
 
 
+def panel_summary(state):
+    """A fresh, small response for a link-only request, without program data."""
+    if not state.get("active"):
+        return {"active": False}
+    fields = ("active", "url", "panel_ready", "panel_error", "browser_opened",
+              "reused", "mode", "phase", "cycling", "l0_only", "frames")
+    summary = {key: state[key] for key in fields if key in state}
+    summary["target"] = "serial_simulator" if state.get("port") == "SIM" else state["target"]
+    if summary["target"] == "simulator":
+        summary["simulator_ready"] = state.get("panel_ready", True)
+    else:
+        summary["port"] = state["port"]
+        summary["calibration_complete"] = state["device_ready"]
+        if state.get("device_error"):
+            summary["device_error"] = state["device_error"]
+    summary["physical_device_connected"] = bool(
+        summary["target"] == "hardware" and state.get("device_connected"))
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--session", default=installed_session(),
+    parser.add_argument("--session",
                         help="Stable chat ID. Defaults to one panel for this installation.")
     actions = ("start", "status", "config", "measure", "segment", "seal", "cycle",
                "cycle_append", "cycle_patch", "stop", "close", "demo", "thinking", "serve",
@@ -1064,6 +1151,8 @@ def main():
     parser.add_argument("action", nargs="?", default="start", choices=actions)
     parser.add_argument("payload", nargs="?", default="{}",
                         help="JSON object or - to read UTF-8 JSON from stdin.")
+    parser.add_argument("--brief", action="store_true",
+                        help="Only show live panel and playback details for start or status.")
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--open", action="store_true", dest="open_browser",
                          help="Open the panel in the default browser (default for start).")
@@ -1075,6 +1164,8 @@ def main():
     parser.add_argument("--mm-total", type=float)
     parser.add_argument("--centered", action="store_true")
     args = parser.parse_args()
+    if args.brief and args.action not in ("start", "status"):
+        parser.error("--brief is only available for start and status.")
     hardware = None
     if args.hardware:
         if args.action not in ("start", "serve"):
@@ -1091,6 +1182,8 @@ def main():
     if args.action == "ports":
         print(json.dumps(serial_ports()), flush=True)
         return
+    if args.session is None:
+        args.session = installed_session()
     path = session_dir(args.session)
     descriptor = path / "preview.json"
     if args.action == "serve":
@@ -1126,7 +1219,7 @@ def main():
         launch = args.action == "start" and not result["reused"]
     if launch and meta and args.action != "close" and result.get("panel_ready", True):
         result["browser_opened"] = open_panel(meta["url"] + "/")
-    print(json.dumps(result), flush=True)
+    print(json.dumps(panel_summary(result) if args.brief else result), flush=True)
 
 
 def cli():

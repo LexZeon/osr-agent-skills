@@ -10,9 +10,10 @@ import { readThinking, configureThinking } from "../../src/thinking.mjs";
 
 const run = promisify(execFile);
 const commandName = "osr-motion-lab";
-const hostVersion = 12;
-const panelVersion = state => state.host_version >= hostVersion ? "v0.12.1" : "旧版预览";
+const hostVersion = 13;
+const panelVersion = state => state.host_version >= hostVersion ? "v0.12.2" : "旧版预览";
 const targetLabel = state => state.target !== "hardware" ? "模拟器 · 未连接真机"
+  : state.port === "SIM" ? "模拟串口 · 未连接真机"
   : "真机 " + state.port + (!state.device_connected ? " 已断开" : !state.device_ready
     ? " 已连接 · 待校准" : state.measurement?.active ? " 手动测量中" : " 已就绪");
 export function parseStartOptions(tokens) {

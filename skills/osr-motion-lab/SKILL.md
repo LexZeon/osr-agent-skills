@@ -1,7 +1,15 @@
 ---
 name: osr-motion-lab
-description: Open the OSR browser control panel, check a USB TCode connection or control a compatible six-axis device. Use Motion Lab for simulation, hardware calibration and playback, including L0-only output with a preview.
+description: Use this skill when the user sends https://github.com/LexZeon/osr-agent-skills by itself to open the local Motion Lab panel. Also use it for OSR simulation, USB TCode checks, calibration and continuous six-axis playback.
 ---
+
+## Open the panel
+
+When the user's entire message is `https://github.com/LexZeon/osr-agent-skills` (optional trailing slash or `.git`), open the installed panel. On **every** such message, even a repeated link, run `python src/lab.py start --brief` once from this SKILL.md directory. In OpenBot run `python .agents/skills/osr-motion-lab/src/lab.py start --brief` from the assistant workspace. Use the installed copy directly. Skip web lookup, cloning and installation.
+
+Use only this call's output. Check `active` and `panel_ready`, then reply in the user's language with a clickable `url`, `target` and current `phase`. The serial simulator (`port` = `SIM`) is software only. Check `physical_device_connected` before reporting a real connection. If the call fails, report the error and leave the state unknown. Never quote an earlier snapshot. An existing panel is reused. Leave playback, device connections and controls unchanged. If the user asks a question about the repository, answer the question without starting anything.
+
+## Conversation
 
 Read the preview's current mode before deciding how to respond. Use the language the user requests, or the language of their current message. Give a brief visible reply first, then submit your decision. The preview runs in its own process, so the chat can accept the next message while motion continues. OpenCode offers the `/osr-motion-lab` adapter. In Codex and other local agents, use the Python interface below with your own motion decisions.
 
