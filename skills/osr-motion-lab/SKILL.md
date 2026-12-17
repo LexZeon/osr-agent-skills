@@ -16,7 +16,7 @@ For every authorized open request, including repeated links, run **one** command
 
 The first launch opens a stationary simulator. Repeated launches reuse the active panel or reopen a closed tab, preserving playback and existing connections. The default shortcut opens no serial port. Apply a [USB option](#usb-access) only with explicit authorization for this assistant and device. The link never authorizes motion.
 
-Forward the single Markdown line from this call unchanged. On failure, report the error and leave the state unknown. Never quote an earlier snapshot. For structured output, replace the reply option and language with `--brief` and use only the returned JSON.
+Forward the single Markdown line from this call, including its sample time and frame count. Even an identical message needs a fresh call because playback can change in the browser. Without a new result, leave the state unknown. Never quote an earlier snapshot. For structured output, replace the reply option and language with `--brief` and use only the returned JSON.
 
 ## Conversation
 

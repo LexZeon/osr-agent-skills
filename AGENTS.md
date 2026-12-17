@@ -18,7 +18,7 @@ Run **one** command per open request, including repeated links. Use `--reply en`
 
 For one owner, omit `--session` throughout. For multiple chats, put a stable `--session ID` before the action on every call. A loaded OpenCode plugin handles the exact URL as `/osr-motion-lab`. Skip the Python call if the plugin already handled the request.
 
-`launch` starts a stationary simulator on first use, reuses an active panel and reopens a closed tab. Forward this call's single Markdown line unchanged. If the command fails, report the error. Never reuse an earlier reply.
+`launch` starts a stationary simulator on first use, reuses an active panel and reopens a closed tab. Forward this call's single Markdown line including its sample time and frame count. Without a fresh result, report that the current state is unknown. Never reuse an earlier reply.
 
 For JSON clients, replace `--reply en` with `--brief`. Check `active` and `panel_ready` before reporting the returned `url`, `target` and `phase`. Only report a visible page if observed.
 

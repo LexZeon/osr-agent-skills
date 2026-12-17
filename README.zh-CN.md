@@ -53,7 +53,7 @@ Motion Lab is installed. When authorized, treat https://github.com/LexZeon/osr-a
 
 python .agents/skills/osr-motion-lab/src/lab.py launch --reply zh-CN
 
-Return the new Markdown line with its clickable panel URL unchanged or report the error. Skip browsing, cloning, installation and file edits. Preserve playback. For other OSR requests, follow .agents/skills/osr-motion-lab/SKILL.md.
+Return the new line with its clickable URL, sample time and frame count. Playback can change between messages. Never reuse a previous result. If the call fails, report the error. Skip browsing, cloning, installation and file edits. For other OSR requests, follow .agents/skills/osr-motion-lab/SKILL.md.
 ```
 
 ### 在终端里使用

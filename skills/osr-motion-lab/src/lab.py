@@ -950,9 +950,6 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             self.send_error(403)
             return
         action = api[5:]
-        if action in ("panel-claim", "panel-failed", "check-usb", "attach-usb") and not trusted:
-            self.send_error(403)
-            return
         if self.headers.get_content_type() != "application/json":
             self.send_error(415)
             return
@@ -964,7 +961,14 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             size = int(lengths[0])
             if not 0 <= size <= MAX_COMMAND_BYTES:
                 raise ValueError("Invalid request size")
-            payload = json.loads(self.rfile.read(size))
+            # Drain the bounded body before closing so the local browser
+            # receives a rejection instead of a reset on Windows.
+            body = self.rfile.read(size)
+            private = ("panel-claim", "panel-failed", "check-usb", "attach-usb")
+            if action in private and not trusted:
+                self.send_error(403)
+                return
+            payload = json.loads(body)
             if action == "panel-closed":
                 result = self.server.playback.panels.update(payload["panel_id"], closed=True)
             elif action == "panel-claim":
@@ -1363,7 +1367,11 @@ def panel_reply(summary, language):
         "holding": text("保持当前位置", "Holding position"),
         "stopped": text("已停止", "Stopped"),
     }.get(summary["phase"], text("播放状态未知", "Playback status unknown"))
-    parts = [link, target, scope, phase]
+    # A copied reply should be recognizable as an earlier snapshot.
+    stamp = time.strftime("%H:%M:%S")
+    snapshot = text(f"{stamp} 采样 · {summary['frames']} 帧",
+                    f"Sampled at {stamp} · {summary['frames']} frames")
+    parts = [link, snapshot, target, scope, phase]
     standby = summary.get("usb_standby")
     check = summary.get("usb_check") or {}
     if isinstance(standby, dict):

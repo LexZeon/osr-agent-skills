@@ -82,6 +82,17 @@ class LinkLaunchTest(unittest.TestCase):
         self.driver.Serial.assert_called_once()
         self.open.assert_not_called()
 
+    def test_reply_marks_each_live_sample_and_stop(self):
+        lab.request(self.meta, "demo", {})
+        playing = self.reply("en")
+        self.assertRegex(playing, r"Sampled at \d\d:\d\d:\d\d · \d+ frames")
+        self.assertIn("Looping", playing)
+        stopped = lab.request(self.meta, "stop", {})
+        updated = self.reply("zh-CN")
+        self.assertIn(f"采样 · {stopped['frames']} 帧", updated)
+        self.assertIn("已停止", updated)
+        self.assertNotIn("循环播放中", updated)
+
     def test_english_verified_reply_and_failed_check(self):
         result = self.reply("en", "--check-usb", "1234:abcd")
         self.assertIn("Six axes · Waiting for input", result)
